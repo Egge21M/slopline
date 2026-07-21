@@ -164,6 +164,22 @@ The remaining optional limits, timeouts, retry settings, preparation commands, a
 
 The GitHub App must be installed only on the configured repository with metadata read, contents read, and issues read/write permissions. The shell environment does not directly inherit worker or model credentials, but this is hygiene rather than isolation: it can inspect any mounted secret or process available inside the container. Treat the entire container as agent-controlled, run it as a non-root user, minimize mounted credentials, and apply Docker network/resource policies at deployment time.
 
+## Demo app
+
+The nested [demo app](demo/README.md) provides a minimal browser-to-Slopline end-to-end path. It shows one deliberately broken action, collects a summary and description in a shadcn/ui dialog, and publishes the resulting `slopline.report.v1` payload as a NIP-17 private message.
+
+Initialize and start Slopline first. Copy the `publicKey` from the `init.completed` log entry, then configure the demo with that key and the same relay list:
+
+```bash
+cd demo
+cp .env.example .env.local
+# Edit VITE_SLOPLINE_PUBLIC_KEY and VITE_SLOPLINE_RELAYS.
+bun install --frozen-lockfile
+bun run dev
+```
+
+Open the Vite URL and follow **Do awesome stuff** → **Report this issue** → **Submit report**. The demo reports a successful relay publish; the worker logs and configured GitHub repository show the subsequent intake, investigation, and publication outcome. The demo uses a fresh ephemeral sender key for each submission and stores no private Nostr key.
+
 ## Commands
 
 ```text
