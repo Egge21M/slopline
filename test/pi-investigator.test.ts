@@ -16,8 +16,9 @@ class CapturingLogger extends Logger {
   override log(level: LogLevel, event: string, fields: LogFields = {}): void { this.records.push({ level, event, fields }); }
 }
 
-test("Pi adapter uses a separate JSONL RPC process and accepts only the submitted result", async () => {
+test("Pi adapter keeps its bridge socket short when the investigation path is long", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-pi-")); dirs.push(root); const workspace = join(root, "workspace"); await mkdir(join(workspace, ".slopline"), { recursive: true });
+  const investigationRoot = join(root, "investigations-" + "x".repeat(140));
   const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "create", title: "Issue", summary: "Summary", analysis: "Analysis", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.7 };
   const executable = join(root, "fake-pi.mjs");
   await writeFile(executable, `#!/usr/bin/env node
@@ -32,7 +33,7 @@ process.stdin.once("data", () => {
 setTimeout(() => process.exit(2), 5000);
 `); await chmod(executable, 0o700);
   const config: SloplineConfig = {
-    databasePath: join(root, "db"), investigationRoot: root, nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
+    databasePath: join(root, "db"), investigationRoot, nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
     github: { appId: 1, installationId: 1, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
     pi: { provider: "fake", model: "fake", thinking: "off", executable, timeoutMs: 3_000, credentialEnv: [] },
     queue: { leaseMs: 1_000, pollMs: 10, maxAttempts: 1, backoffBaseMs: 10, backoffMaxMs: 10 },
@@ -41,7 +42,7 @@ setTimeout(() => process.exit(2), 5000);
   };
   const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, github, logger);
   const received = await investigator.investigate({ reportId: "report", workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
-  expect(received).toEqual(result); expect(await Bun.file(join(root, "runtime", "report-1")).exists()).toBeFalse();
+  expect(received).toEqual(result); expect(await Bun.file(join(investigationRoot, "runtime", "report-1")).exists()).toBeFalse();
   expect(logger.records.map((record) => record.event)).toContain("pi.bridge_request");
   expect(logger.records.map((record) => record.event)).toContain("pi.bridge_completed");
   expect(logger.records.find((record) => record.event === "pi.rpc_event" && record.fields.rpcEvent === "agent_settled")).toBeDefined();
