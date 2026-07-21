@@ -18,7 +18,7 @@ export async function createRuntime(config: SloplineConfig = loadConfig()) {
     await github.validateAccess();
     const inbox = new ReportInbox(store, config.reports); const nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
     const workspaces = new GitRepositoryWorkspace(config.investigationRoot, github, config.github, config.preparationCommands);
-    const investigator = new PiInvestigator(config, github);
+    const investigator = new PiInvestigator(config, github, logger);
     const packageJson = JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8"));
     const pipeline = new TriagePipeline(store, workspaces, investigator, github, config,
       new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, packageJson.version);

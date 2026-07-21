@@ -17,6 +17,15 @@ export const InvestigationResultV1Schema = Type.Object({
 }, { ...strict, $id: "InvestigationResultV1" });
 export type InvestigationResult = Static<typeof InvestigationResultV1Schema>;
 
+export interface InvestigationValidationIssue { path: string; message: string }
+
+export function investigationValidationIssues(value: unknown): InvestigationValidationIssue[] {
+  return [...Value.Errors(InvestigationResultV1Schema, value)].slice(0, 20).map((issue) => ({
+    path: issue.instancePath || "/",
+    message: issue.message,
+  }));
+}
+
 export function validateInvestigationResult(value: unknown): InvestigationResult {
   if (!Value.Check(InvestigationResultV1Schema, value)) throw new SloplineError("Pi returned an invalid investigation result", "terminal");
   if (value.disposition === "duplicate" && (!value.duplicateIssueNumber || !value.duplicateRationale)) throw new SloplineError("A duplicate result must identify and explain the existing issue", "terminal");

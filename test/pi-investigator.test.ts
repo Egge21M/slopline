@@ -4,11 +4,17 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { SloplineConfig } from "../src/app/config.ts";
 import type { GitHubGateway } from "../src/github/github-gateway.ts";
-import { PiInvestigator } from "../src/investigation/pi-investigator.ts";
+import { PiInvestigator, summarizePiRpcEvent } from "../src/investigation/pi-investigator.ts";
+import { Logger, type LogFields, type LogLevel } from "../src/logging/logger.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+
+class CapturingLogger extends Logger {
+  records: Array<{ level: LogLevel; event: string; fields: LogFields }> = [];
+  override log(level: LogLevel, event: string, fields: LogFields = {}): void { this.records.push({ level, event, fields }); }
+}
 
 test("Pi adapter uses a separate JSONL RPC process and accepts only the submitted result", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-pi-")); dirs.push(root); const workspace = join(root, "workspace"); await mkdir(join(workspace, ".slopline"), { recursive: true });
@@ -33,7 +39,28 @@ setTimeout(() => process.exit(2), 5000);
     reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, shell: { timeoutMs: 1_000, maxOutputBytes: 1_000 },
     preparationCommands: [], logLevel: "error",
   };
-  const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, github);
+  const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, github, logger);
   const received = await investigator.investigate({ reportId: "report", workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
   expect(received).toEqual(result); expect(await Bun.file(join(root, "runtime", "report-1")).exists()).toBeFalse();
+  expect(logger.records.map((record) => record.event)).toContain("pi.bridge_request");
+  expect(logger.records.map((record) => record.event)).toContain("pi.bridge_completed");
+  expect(logger.records.find((record) => record.event === "pi.rpc_event" && record.fields.rpcEvent === "agent_settled")).toBeDefined();
+  expect(logger.records.find((record) => record.event === "pi.completed")?.fields.disposition).toBe("create");
+});
+
+test("Pi RPC debug summaries expose stop and tool status without transcript contents", () => {
+  const event = {
+    type: "message_end",
+    message: {
+      role: "assistant", stopReason: "stop", errorMessage: undefined,
+      content: [{ type: "text", text: "private report details" }, { type: "toolCall", id: "call-1", name: "shell", arguments: { command: "cat .slopline/report.json" } }],
+      usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 125 },
+    },
+  };
+  const summary = summarizePiRpcEvent(event)!;
+  expect(summary).toEqual({ rpcEvent: "message_end", role: "assistant", stopReason: "stop", errorMessage: undefined,
+    toolNames: ["shell"], textCharacters: 22, thinkingCharacters: 0,
+    usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, reasoning: undefined, totalTokens: 125 } });
+  expect(JSON.stringify(summary)).not.toContain("private report details");
+  expect(JSON.stringify(summary)).not.toContain("cat .slopline/report.json");
 });

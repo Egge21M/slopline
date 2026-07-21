@@ -6,7 +6,7 @@ import type { SloplineConfig } from "../src/app/config.ts";
 import type { GitHubGateway, IssueDetail, IssueSummary, PublishedIssue } from "../src/github/github-gateway.ts";
 import type { Investigator } from "../src/investigation/pi-investigator.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
-import { Logger } from "../src/logging/logger.ts";
+import { Logger, type LogFields, type LogLevel } from "../src/logging/logger.ts";
 import type { PreparedWorkspace, RepositoryWorkspace } from "../src/repository/workspace.ts";
 import { ReportStore } from "../src/storage/report-store.ts";
 import { TriagePipeline } from "../src/triage/pipeline.ts";
@@ -35,6 +35,10 @@ class FakeGitHub implements GitHubGateway {
   async findByMarker(): Promise<PublishedIssue | null> { return this.existing; }
   async createIssue(title: string, body: string, labels: string[]): Promise<PublishedIssue> { this.created = { title, body, labels }; return { number: 42, url: "https://example/issues/42" }; }
 }
+class CapturingLogger extends Logger {
+  records: Array<{ level: LogLevel; event: string; fields: LogFields }> = [];
+  override log(level: LogLevel, event: string, fields: LogFields = {}): void { this.records.push({ level, event, fields }); }
+}
 
 test("pipeline creates one needs-verification issue and records the publication", async () => {
   const dir = await mkdtemp(join(tmpdir(), "slopline-pipeline-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
@@ -42,10 +46,12 @@ test("pipeline creates one needs-verification issue and records the publication"
   const payload = { schema: "slopline.report.v1" as const, id: "client", summary: "Save crashes", description: "It exits." };
   const accepted = store.accept({ outerId: "o1", innerId: "i1", sender: "a".repeat(64), createdAt: 1, content: JSON.stringify(payload), rawOuter: "{}" }, payload);
   const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.", analysis: "The code path is plausible but no reproducer was available.", evidence: [{ claim: "save.ts dereferences an optional value", source: "src/save.ts:10" }], suspectedLocations: ["src/save.ts:10"], missingInformation: ["Exact input"], confidence: 0.6 };
-  const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub();
-  const pipeline = new TriagePipeline(store, workspace, investigator, github, config, { delayMs: () => 10 }, clock, new Logger("error"), "test");
+  const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub(); const logger = new CapturingLogger("debug");
+  const pipeline = new TriagePipeline(store, workspace, investigator, github, config, { delayMs: () => 10 }, clock, logger, "test");
   expect((await pipeline.processNext()).status).toBe("issue_created"); expect(workspace.disposed).toBeTrue(); expect(github.created?.labels).toEqual(["needs-verification"]);
   expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId!)?.issueNumber).toBe(42);
+  expect(logger.records.map((record) => record.event)).toEqual(expect.arrayContaining(["triage.workspace_prepared", "triage.investigation_completed",
+    "triage.issue_rendered", "triage.issue_lookup_completed", "triage.issue_publish_started", "triage.issue_published", "triage.publication_recorded"]));
   const row = store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId!) as { state: string }; expect(row.state).toBe("issue_created"); store.close();
 });
 
