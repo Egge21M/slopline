@@ -14,7 +14,7 @@ import { TriagePipeline } from "../src/triage/pipeline.ts";
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 const config: SloplineConfig = {
-  databasePath: "", workRoot: "", nostrSecretPath: "", relays: ["wss://relay.example"],
+  databasePath: "", investigationRoot: "", nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
   github: { appId: 1, installationId: 2, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
   pi: { provider: "fake", model: "fake", thinking: "high", executable: "pi", timeoutMs: 1_000, credentialEnv: [] },
   queue: { leaseMs: 60_000, pollMs: 10, maxAttempts: 3, backoffBaseMs: 10, backoffMaxMs: 100 },

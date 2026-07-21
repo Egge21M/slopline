@@ -26,7 +26,7 @@ process.stdin.once("data", () => {
 setTimeout(() => process.exit(2), 5000);
 `); await chmod(executable, 0o700);
   const config: SloplineConfig = {
-    databasePath: join(root, "db"), workRoot: root, nostrSecretPath: join(root, "secret"), relays: ["wss://relay.example"],
+    databasePath: join(root, "db"), investigationRoot: root, nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
     github: { appId: 1, installationId: 1, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
     pi: { provider: "fake", model: "fake", thinking: "off", executable, timeoutMs: 3_000, credentialEnv: [] },
     queue: { leaseMs: 1_000, pollMs: 10, maxAttempts: 1, backoffBaseMs: 10, backoffMaxMs: 10 },

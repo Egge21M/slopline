@@ -15,7 +15,7 @@ const apiKeyVariables: Record<string, string> = { anthropic: "ANTHROPIC_API_KEY"
 export class PiInvestigator implements Investigator {
   constructor(private readonly config: SloplineConfig, private readonly github: GitHubGateway) {}
   async investigate(input: InvestigationInput): Promise<InvestigationResult> {
-    const runtime = join(this.config.workRoot, "runtime", `${input.reportId}-${input.workspace.attempt}`);
+    const runtime = join(this.config.investigationRoot, "runtime", `${input.reportId}-${input.workspace.attempt}`);
     await rm(runtime, { recursive: true, force: true }); await mkdir(runtime, { recursive: true, mode: 0o700 });
     const socket = join(runtime, "bridge.sock"); const bridge = new InvestigationBridge(socket, this.github); await bridge.start();
     const extension = resolve(import.meta.dir, "pi-extension.ts");

@@ -1,9 +1,10 @@
-import { resolve } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { SloplineError } from "../shared/errors.ts";
 import type { LogLevel } from "../logging/logger.ts";
+import { parseSecret } from "../nostr/identity.ts";
 
 export interface SloplineConfig {
-  databasePath: string; workRoot: string; nostrSecretPath: string; relays: string[];
+  databasePath: string; investigationRoot: string; nostrSecret: Uint8Array; relays: string[];
   github: { appId: number; installationId: number; privateKeyPath: string; owner: string; repo: string; branch: string };
   pi: { provider: string; model: string; thinking: string; executable: string; timeoutMs: number; apiKey?: string; credentialEnv: string[] };
   queue: { leaseMs: number; pollMs: number; maxAttempts: number; backoffBaseMs: number; backoffMaxMs: number };
@@ -32,6 +33,7 @@ function stringArray(raw: string | undefined, key: string): string[] {
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): SloplineConfig {
+  const databasePath = resolve(env.SLOPLINE_DATABASE_PATH?.trim() || "work/slopline.sqlite");
   const relays = required(env, "SLOPLINE_NOSTR_RELAYS").split(",").map((v) => v.trim()).filter(Boolean);
   if (relays.length < 1 || relays.length > 3 || relays.some((url) => !/^wss?:\/\//.test(url))) throw new SloplineError("SLOPLINE_NOSTR_RELAYS must contain 1-3 ws(s) URLs", "configuration");
   const logLevel = env.SLOPLINE_LOG_LEVEL ?? "info";
@@ -39,8 +41,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SloplineConfig
   const credentialEnv = (env.SLOPLINE_PI_CREDENTIAL_ENV ?? "").split(",").map((item) => item.trim()).filter(Boolean);
   if (credentialEnv.some((item) => !/^[A-Z][A-Z0-9_]*$/.test(item))) throw new SloplineError("SLOPLINE_PI_CREDENTIAL_ENV must contain comma-separated environment variable names", "configuration");
   return {
-    databasePath: resolve(required(env, "SLOPLINE_DATABASE_PATH")), workRoot: resolve(required(env, "SLOPLINE_WORK_ROOT")),
-    nostrSecretPath: resolve(required(env, "SLOPLINE_NOSTR_SECRET_PATH")), relays,
+    databasePath, investigationRoot: join(dirname(databasePath), "investigations"),
+    nostrSecret: parseSecret(required(env, "SLOPLINE_NOSTR_SECRET")), relays,
     github: { appId: positiveInt(env, "SLOPLINE_GITHUB_APP_ID"), installationId: positiveInt(env, "SLOPLINE_GITHUB_INSTALLATION_ID"),
       privateKeyPath: resolve(required(env, "SLOPLINE_GITHUB_PRIVATE_KEY_PATH")), owner: required(env, "SLOPLINE_GITHUB_OWNER"),
       repo: required(env, "SLOPLINE_GITHUB_REPO"), branch: env.SLOPLINE_GITHUB_BRANCH?.trim() || "main" },

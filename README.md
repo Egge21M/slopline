@@ -97,7 +97,7 @@ See the dependency section of [MVP decisions](docs/mvp-decisions.md#dependencies
 
 ## Run from source
 
-Slopline targets Linux and requires Bun 1.3.14, Node.js 22.19 or newer, Git, Bash, and ripgrep. Copy [.env.example](.env.example), adjust its container-oriented paths if running directly on the host, and provide the GitHub App and Pi provider credentials:
+Slopline targets Linux and requires Bun 1.3.14, Node.js 22.19 or newer, Git, Bash, and ripgrep. Copy [.env.example](.env.example), fill in the Nostr, GitHub App, and Pi provider settings, and adjust the GitHub private-key path if running directly on the host:
 
 ```bash
 cp .env.example .env
@@ -106,7 +106,7 @@ bun run check
 bun test
 ```
 
-The GitHub App private-key file must be readable by the Slopline process and inaccessible to group and other users (`chmod 600`). Then initialize once and start the worker:
+Generate a Nostr secret once, put its 64-character hexadecimal value in `SLOPLINE_NOSTR_SECRET`, and keep the environment file private. The GitHub App private-key file must also be readable by the Slopline process and inaccessible to group and other users (`chmod 600`). Then initialize and start the worker:
 
 ```bash
 set -a
@@ -116,7 +116,7 @@ bun run index.ts init
 bun run start
 ```
 
-`init` refuses to overwrite an existing Nostr secret. To import an existing 32-byte hexadecimal Nostr secret, put it in a `0600` file and run `bun run index.ts init --import-secret-file /protected/path`. Initialization creates the Nostr identity and SQLite schema, validates GitHub access, publishes the signed NIP-17 relay list, and logs the public key that reporting clients address.
+Initialization validates the configured Nostr secret, creates the SQLite schema, validates GitHub access, publishes the signed NIP-17 relay list, and logs the public key that reporting clients address. Reuse the same secret across restarts so Slopline keeps the same public identity.
 
 ## Run with Docker
 
@@ -126,7 +126,7 @@ The included [Dockerfile](Dockerfile) pins the required Bun and Node.js runtimes
 docker build -t slopline .
 ```
 
-The defaults in `.env.example` are Docker paths. Create a host data directory writable by the image's `node` user (UID 1000 by default), and make the GitHub App private key owned/readable by that user with mode `0600`. Mount the data directory writable and the key read-only:
+The image stores its database and investigation files under `/var/lib/slopline`. Create a host data directory writable by the image's `node` user (UID 1000 by default), and make the GitHub App private key owned/readable by that user with mode `0600`. Mount the data directory writable and the key read-only:
 
 ```bash
 docker run --rm --env-file .env \
@@ -148,15 +148,15 @@ The following settings are required:
 
 | Setting | Purpose |
 | --- | --- |
-| `SLOPLINE_DATABASE_PATH` | SQLite database path |
-| `SLOPLINE_WORK_ROOT` | Git mirror, worktree, runtime, and retained-evidence root |
-| `SLOPLINE_NOSTR_SECRET_PATH` | Generated or imported Nostr secret path |
+| `SLOPLINE_NOSTR_SECRET` | Static 32-byte Nostr secret as 64 hexadecimal characters |
 | `SLOPLINE_NOSTR_RELAYS` | Comma-separated list of one to three `ws://` or `wss://` inbox relays |
 | `SLOPLINE_GITHUB_APP_ID` | GitHub App ID |
 | `SLOPLINE_GITHUB_INSTALLATION_ID` | Installation ID for the target repository |
 | `SLOPLINE_GITHUB_PRIVATE_KEY_PATH` | `0600` GitHub App private-key file |
 | `SLOPLINE_GITHUB_OWNER` / `SLOPLINE_GITHUB_REPO` | Fixed target repository |
 | `SLOPLINE_PI_PROVIDER` / `SLOPLINE_PI_MODEL` | Mandatory Pi provider and model |
+
+`SLOPLINE_DATABASE_PATH` is optional and defaults to `work/slopline.sqlite`. Git mirrors, worktrees, runtime files, and retained evidence are managed in an `investigations` directory beside the database. The container image overrides the database default to `/var/lib/slopline/slopline.sqlite`.
 
 `SLOPLINE_GITHUB_BRANCH` defaults to `main`, and `SLOPLINE_PI_THINKING` defaults to `high`. Provider credentials can use Pi's normal provider environment variable, `SLOPLINE_PI_API_KEY`, or the variables allowlisted by `SLOPLINE_PI_CREDENTIAL_ENV`. `SLOPLINE_PI_EXECUTABLE` can override the default `node_modules/.bin/pi` executable.
 
@@ -183,7 +183,7 @@ Open the Vite URL and follow **Do awesome stuff** → **Report this issue** → 
 ## Commands
 
 ```text
-slopline init [--import-secret-file PATH]
+slopline init
 slopline run
 slopline schema
 ```
