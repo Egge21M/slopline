@@ -27,6 +27,7 @@ export class PiInvestigator implements Investigator {
       PATH: process.env.PATH ?? "", HOME: runtime, LANG: "C.UTF-8", PI_CODING_AGENT_DIR: join(runtime, "pi"), PI_TELEMETRY: "0",
       SLOPLINE_BRIDGE_SOCKET: socket, SLOPLINE_INVESTIGATION_WORKSPACE: input.workspace.path,
       SLOPLINE_SHELL_TIMEOUT_MS: String(this.config.shell.timeoutMs), SLOPLINE_SHELL_MAX_OUTPUT_BYTES: String(this.config.shell.maxOutputBytes),
+      SLOPLINE_PI_FAST_MODE: String(this.config.pi.fastMode),
     };
     const defaultVariable = apiKeyVariables[this.config.pi.provider];
     const credentialNames = this.config.pi.credentialEnv.length ? this.config.pi.credentialEnv : defaultVariable ? [defaultVariable] : [];

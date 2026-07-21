@@ -23,6 +23,7 @@ test("Pi adapter keeps its bridge socket short when the investigation path is lo
   const executable = join(root, "fake-pi.mjs");
   await writeFile(executable, `#!/usr/bin/env node
 import { createConnection } from "node:net";
+if (process.env.SLOPLINE_PI_FAST_MODE !== "true") process.exit(3);
 process.stdin.setEncoding("utf8");
 process.stdin.once("data", () => {
   const socket = createConnection(process.env.SLOPLINE_BRIDGE_SOCKET);
@@ -35,7 +36,7 @@ setTimeout(() => process.exit(2), 5000);
   const config: SloplineConfig = {
     databasePath: join(root, "db"), investigationRoot, nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
     github: { appId: 1, installationId: 1, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
-    pi: { provider: "fake", model: "fake", thinking: "off", executable, timeoutMs: 3_000, credentialEnv: [] },
+    pi: { provider: "fake", model: "fake", thinking: "off", fastMode: true, executable, timeoutMs: 3_000, credentialEnv: [] },
     queue: { leaseMs: 1_000, pollMs: 10, maxAttempts: 1, backoffBaseMs: 10, backoffMaxMs: 10 },
     reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, shell: { timeoutMs: 1_000, maxOutputBytes: 1_000 },
     preparationCommands: [], logLevel: "error",

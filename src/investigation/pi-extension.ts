@@ -4,11 +4,13 @@ import { createConnection } from "node:net";
 import { resolve } from "node:path";
 import { InvestigationResultV1Schema } from "./result-schema.ts";
 import { executeContainerShell } from "./container-shell.ts";
+import { enableOpenAIFastMode } from "./provider-request.ts";
 
 const socketPath = required("SLOPLINE_BRIDGE_SOCKET");
 const workspace = resolve(required("SLOPLINE_INVESTIGATION_WORKSPACE"));
 const shellTimeoutMs = Number(required("SLOPLINE_SHELL_TIMEOUT_MS"));
 const maxOutputBytes = Number(required("SLOPLINE_SHELL_MAX_OUTPUT_BYTES"));
+const fastMode = required("SLOPLINE_PI_FAST_MODE") === "true";
 
 function required(key: string): string { const value = process.env[key]; if (!value) throw new Error(`Missing ${key}`); return value; }
 
@@ -31,6 +33,7 @@ async function bridge(method: string, args: Record<string, unknown>, signal?: Ab
 function text(value: unknown) { return { content: [{ type: "text" as const, text: typeof value === "string" ? value : JSON.stringify(value, null, 2) }], details: {} }; }
 
 export default function extension(pi: ExtensionAPI) {
+  pi.on("before_provider_request", (event, context) => enableOpenAIFastMode(event.payload, context.model?.provider, fastMode));
   pi.registerTool({
     name: "shell", label: "Container shell", description: "Run a Bash command in the writable investigation worktree. The Docker container is the isolation boundary.",
     parameters: Type.Object({ command: Type.String({ minLength: 1, maxLength: 100_000 }), timeoutMs: Type.Optional(Type.Integer({ minimum: 100, maximum: shellTimeoutMs })) }, { additionalProperties: false }),

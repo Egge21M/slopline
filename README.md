@@ -160,6 +160,8 @@ The following settings are required:
 
 `SLOPLINE_GITHUB_BRANCH` defaults to `main`, and `SLOPLINE_PI_THINKING` defaults to `high`. Provider credentials can use Pi's normal provider environment variable, `SLOPLINE_PI_API_KEY`, or the variables allowlisted by `SLOPLINE_PI_CREDENTIAL_ENV`. `SLOPLINE_PI_EXECUTABLE` can override the default `node_modules/.bin/pi` executable.
 
+Set `SLOPLINE_PI_FAST_MODE=true` with `SLOPLINE_PI_PROVIDER=openai` to request OpenAI Priority processing (`service_tier: "priority"`) for every model call. This reduces latency but uses premium per-token pricing. Fast mode defaults to `false` and is ignored by other providers.
+
 The remaining optional limits, timeouts, retry settings, preparation commands, and their defaults are documented inline in [.env.example](.env.example). `SLOPLINE_PREPARE_COMMANDS` is a JSON array of trusted deployment-owned shell commands run in each fresh worktree before Pi starts.
 
 The GitHub App must be installed only on the configured repository with metadata read, contents read, and issues read/write permissions. The shell environment does not directly inherit worker or model credentials, but this is hygiene rather than isolation: it can inspect any mounted secret or process available inside the container. Treat the entire container as agent-controlled, run it as a non-root user, minimize mounted credentials, and apply Docker network/resource policies at deployment time.

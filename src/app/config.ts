@@ -6,7 +6,7 @@ import { parseSecret } from "../nostr/identity.ts";
 export interface SloplineConfig {
   databasePath: string; investigationRoot: string; nostrSecret: Uint8Array; relays: string[];
   github: { appId: number; installationId: number; privateKeyPath: string; owner: string; repo: string; branch: string };
-  pi: { provider: string; model: string; thinking: string; executable: string; timeoutMs: number; apiKey?: string; credentialEnv: string[] };
+  pi: { provider: string; model: string; thinking: string; fastMode: boolean; executable: string; timeoutMs: number; apiKey?: string; credentialEnv: string[] };
   queue: { leaseMs: number; pollMs: number; maxAttempts: number; backoffBaseMs: number; backoffMaxMs: number };
   reports: { maxBytes: number; senderPerHour: number; globalPerHour: number }; shell: { timeoutMs: number; maxOutputBytes: number };
   preparationCommands: string[]; logLevel: LogLevel;
@@ -23,6 +23,13 @@ function positiveInt(env: NodeJS.ProcessEnv, key: string, fallback?: number): nu
   const value = Number(raw);
   if (!Number.isSafeInteger(value) || value <= 0) throw new SloplineError(`${key} must be a positive integer`, "configuration");
   return value;
+}
+function boolean(env: NodeJS.ProcessEnv, key: string, fallback: boolean): boolean {
+  const raw = env[key]?.trim().toLowerCase();
+  if (!raw) return fallback;
+  if (raw === "true") return true;
+  if (raw === "false") return false;
+  throw new SloplineError(`${key} must be true or false`, "configuration");
 }
 function stringArray(raw: string | undefined, key: string): string[] {
   if (!raw) return [];
@@ -47,6 +54,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): SloplineConfig
       privateKeyPath: resolve(required(env, "SLOPLINE_GITHUB_PRIVATE_KEY_PATH")), owner: required(env, "SLOPLINE_GITHUB_OWNER"),
       repo: required(env, "SLOPLINE_GITHUB_REPO"), branch: env.SLOPLINE_GITHUB_BRANCH?.trim() || "main" },
     pi: { provider: required(env, "SLOPLINE_PI_PROVIDER"), model: required(env, "SLOPLINE_PI_MODEL"), thinking: env.SLOPLINE_PI_THINKING?.trim() || "high",
+      fastMode: boolean(env, "SLOPLINE_PI_FAST_MODE", false),
       executable: resolve(env.SLOPLINE_PI_EXECUTABLE?.trim() || "node_modules/.bin/pi"), timeoutMs: positiveInt(env, "SLOPLINE_PI_TIMEOUT_MS", 30 * 60_000), apiKey: env.SLOPLINE_PI_API_KEY, credentialEnv },
     queue: { leaseMs: positiveInt(env, "SLOPLINE_LEASE_MS", 30 * 60_000), pollMs: positiveInt(env, "SLOPLINE_POLL_MS", 2_000),
       maxAttempts: positiveInt(env, "SLOPLINE_MAX_ATTEMPTS", 5), backoffBaseMs: positiveInt(env, "SLOPLINE_BACKOFF_BASE_MS", 30_000),

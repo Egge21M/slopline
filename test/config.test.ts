@@ -30,6 +30,12 @@ test("derives the investigation root from an overridden database path", () => {
   expect(config.investigationRoot).toBe(join(dirname(databasePath), "investigations"));
 });
 
+test("configures Pi fast mode as an opt-in boolean", () => {
+  expect(loadConfig(requiredEnv).pi.fastMode).toBeFalse();
+  expect(loadConfig({ ...requiredEnv, SLOPLINE_PI_FAST_MODE: "true" }).pi.fastMode).toBeTrue();
+  expect(() => loadConfig({ ...requiredEnv, SLOPLINE_PI_FAST_MODE: "yes" })).toThrow("SLOPLINE_PI_FAST_MODE must be true or false");
+});
+
 test("rejects a Nostr secret that is not 32-byte hexadecimal", () => {
   expect(() => loadConfig({ ...requiredEnv, SLOPLINE_NOSTR_SECRET: "not-hex" })).toThrow("Nostr secret must be 32-byte hexadecimal");
 });

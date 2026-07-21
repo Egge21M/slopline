@@ -16,7 +16,7 @@ afterEach(async () => { await Promise.all(dirs.splice(0).map((path) => rm(path, 
 const config: SloplineConfig = {
   databasePath: "", investigationRoot: "", nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
   github: { appId: 1, installationId: 2, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
-  pi: { provider: "fake", model: "fake", thinking: "high", executable: "pi", timeoutMs: 1_000, credentialEnv: [] },
+  pi: { provider: "fake", model: "fake", thinking: "high", fastMode: false, executable: "pi", timeoutMs: 1_000, credentialEnv: [] },
   queue: { leaseMs: 60_000, pollMs: 10, maxAttempts: 3, backoffBaseMs: 10, backoffMaxMs: 100 },
   reports: { maxBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 }, shell: { timeoutMs: 1_000, maxOutputBytes: 10_000 }, preparationCommands: [], logLevel: "error",
 };
