@@ -32,7 +32,7 @@ function loadConfiguration() {
 
   if (!publicKey || !PUBLIC_KEY_PATTERN.test(publicKey)) {
     throw new Error(
-      "Set VITE_SLOPLINE_PUBLIC_KEY to the 64-character public key printed by slopline init."
+      "Set VITE_SLOPLINE_PUBLIC_KEY to the 64-character public key printed when slopline starts."
     )
   }
 

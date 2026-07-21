@@ -15,8 +15,8 @@ This record captures the decisions made during the product and technical grillin
 
 - The MVP accepts NIP-17 private direct messages only. NIP-04 compatibility is out of scope.
 - Reporting clients send a versioned JSON value as the content of the NIP-17 message.
-- Slopline owns a static Nostr identity created or imported with `slopline init`.
-- The private key is stored in a dedicated `0600` file. It is never stored in SQLite, printed during normal operation, or passed to Pi.
+- Slopline owns a static Nostr identity supplied through deployment configuration and validated at worker startup.
+- The private key is never stored in SQLite, printed during normal operation, or passed to Pi.
 - Operators configure 1–3 inbox relays. Slopline publishes and maintains a signed `kind:10050` relay-list event so reporting clients can discover them.
 - Slopline supports NIP-42 authentication when an inbox relay requires it.
 - Relay subscriptions resume from a persisted timestamp with an overlap window. SQLite deduplication absorbs replayed events.
@@ -87,10 +87,10 @@ See [Report contract](report-contract.md) for the agreed envelope.
 - Genuine but unverified reports are created with `needs-verification` and explicit unknowns.
 - Confirmed duplicates and obvious spam are recorded without creating a new issue.
 
-## Initialization and operations
+## Startup and operations
 
-- `slopline init` generates or imports the Nostr identity, initializes SQLite, validates the GitHub App installation and repository, and publishes the configured inbox relay list.
-- Initialization refuses to replace an existing identity without an explicit future rotation workflow.
+- `slopline run` validates the configured Nostr identity, initializes or migrates SQLite, validates the GitHub App installation and repository, and publishes the configured inbox relay list before accepting reports.
+- Identity rotation is an explicit deployment configuration change; Slopline never generates or replaces the configured identity.
 - The MVP emits structured JSON logs to standard output/error.
 - Logs carry event names plus relevant report ID, attempt, state transition, duration, provider/model, commit, and error classification.
 - Decrypted payloads, credentials, and unredacted sensitive values are not logged by default.

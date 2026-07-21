@@ -298,15 +298,15 @@ The App is installed only on the configured repository. The worker mints short-l
 
 ## Nostr identity and relay lifecycle
 
-`slopline init`:
+`slopline run` startup:
 
-1. Generates a new Nostr keypair or imports an existing secret.
-2. Writes the private key to a dedicated `0600` file.
-3. Initializes and migrates SQLite.
-4. Validates the GitHub App installation and repository access.
-5. Publishes the configured NIP-17 `kind:10050` inbox-relay list.
+1. Loads the configured Nostr secret and derives the static public identity.
+2. Initializes and migrates SQLite.
+3. Validates the GitHub App installation and repository access.
+4. Publishes the configured NIP-17 `kind:10050` inbox-relay list.
+5. Starts the relay subscriptions and triage loop.
 
-Normal startup validates the identity, relay list, database, GitHub permissions, repository mirror, work root, Pi version, and mandatory provider/model selection. Invalid configuration fails closed.
+Startup also validates the relay list, repository mirror, work root, Pi version, and mandatory provider/model selection. Invalid configuration fails closed before the worker accepts reports.
 
 ## Logging and operation
 
@@ -370,7 +370,7 @@ Dependencies point inward toward domain types and interfaces. Pi-specific types 
 
 1. Scaffold the source layout, validated configuration, logging, and TypeBox contracts.
 2. Implement SQLite migrations, receipts, logical deduplication, relay cursors, queue leases, and retry policy.
-3. Implement `slopline init`, static identity handling, NIP-17 receipt, NIP-42 auth, and `kind:10050` publication.
+3. Implement startup provisioning, static identity handling, NIP-17 receipt, NIP-42 auth, and `kind:10050` publication.
 4. Implement GitHub App authentication, mirror fetches, scoped issue reads, issue rendering, and idempotent publication.
 5. Implement the persistent mirror, disposable worktrees, report artifacts, trusted preparation, and cleanup.
 6. Implement the direct container shell with timeout, output capture, and process cleanup.

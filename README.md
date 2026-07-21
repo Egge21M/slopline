@@ -72,7 +72,7 @@ The initial version will not:
 - Provide a user-facing reporting interface
 - Provide a report inspection/retry CLI or web dashboard
 
-The MVP operates through automatic retries and structured JSON logs. `slopline init` remains the one provisioning command for identity, database, relay publication, and GitHub validation.
+The MVP operates through automatic retries and structured JSON logs. Worker startup validates configuration and GitHub access, initializes the database, and publishes the configured relay list before accepting reports.
 
 ## Project status
 
@@ -106,17 +106,16 @@ bun run check
 bun test
 ```
 
-Generate a Nostr secret once, put its 64-character hexadecimal value in `SLOPLINE_NOSTR_SECRET`, and keep the environment file private. The GitHub App private-key file must also be readable by the Slopline process and inaccessible to group and other users (`chmod 600`). Then initialize and start the worker:
+Generate a Nostr secret once, put its 64-character hexadecimal value in `SLOPLINE_NOSTR_SECRET`, and keep the environment file private. The GitHub App private-key file must also be readable by the Slopline process and inaccessible to group and other users (`chmod 600`). Then start the worker:
 
 ```bash
 set -a
 source .env
 set +a
-bun run index.ts init
 bun run start
 ```
 
-Initialization validates the configured Nostr secret, creates the SQLite schema, validates GitHub access, publishes the signed NIP-17 relay list, and logs the public key that reporting clients address. Reuse the same secret across restarts so Slopline keeps the same public identity.
+Startup validates the configured Nostr secret, creates or migrates the SQLite schema, validates GitHub access, publishes the signed NIP-17 relay list, and logs the public key that reporting clients address in the `worker.started` event. If any startup step fails, the worker exits instead of accepting reports. Reuse the same secret across restarts so Slopline keeps the same public identity.
 
 ## Run with Docker
 
@@ -129,11 +128,6 @@ docker build -t slopline .
 The image stores its database and investigation files under `/var/lib/slopline`. Create a host data directory writable by the image's `node` user (UID 1000 by default), and make the GitHub App private key owned/readable by that user with mode `0600`. Mount the data directory writable and the key read-only:
 
 ```bash
-docker run --rm --env-file .env \
-  -v "$PWD/data:/var/lib/slopline" \
-  -v "$PWD/github-app.pem:/etc/slopline/github-app.pem:ro" \
-  slopline init
-
 docker run --rm --name slopline --env-file .env \
   -v "$PWD/data:/var/lib/slopline" \
   -v "$PWD/github-app.pem:/etc/slopline/github-app.pem:ro" \
@@ -170,7 +164,7 @@ The GitHub App must be installed only on the configured repository with metadata
 
 The nested [demo app](demo/README.md) provides a minimal browser-to-Slopline end-to-end path. It shows one deliberately broken action, collects a summary and description in a shadcn/ui dialog, and publishes the resulting `slopline.report.v1` payload as a NIP-17 private message.
 
-Initialize and start Slopline first. Copy the `publicKey` from the `init.completed` log entry, then configure the demo with that key and the same relay list:
+Start Slopline first. Copy the `publicKey` from the `worker.started` log entry, then configure the demo with that key and the same relay list:
 
 ```bash
 cd demo
@@ -185,7 +179,6 @@ Open the Vite URL and follow **Do awesome stuff** → **Report this issue** → 
 ## Commands
 
 ```text
-slopline init
 slopline run
 slopline schema
 ```

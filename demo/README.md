@@ -4,7 +4,7 @@ This deliberately tiny Vite app demonstrates Slopline's report intake. Clicking 
 
 ## Configure
 
-Initialize Slopline first and copy the `publicKey` from its `init.completed` log entry. Use the same relay list for the worker and demo:
+Start Slopline and copy the `publicKey` from its `worker.started` log entry. Use the same relay list for the worker and demo:
 
 ```bash
 cp .env.example .env.local
@@ -13,7 +13,7 @@ cp .env.example .env.local
 Edit `.env.local`:
 
 ```dotenv
-VITE_SLOPLINE_PUBLIC_KEY=<64-character-public-key-from-slopline-init>
+VITE_SLOPLINE_PUBLIC_KEY=<64-character-public-key-from-slopline-run>
 VITE_SLOPLINE_RELAYS=wss://your-inbox-relay.example
 ```
 
