@@ -1,0 +1,93 @@
+import { readFile, stat } from "node:fs/promises";
+import { createAppAuth } from "@octokit/auth-app";
+import { Octokit } from "@octokit/rest";
+import type { InvestigationResult } from "../investigation/result-schema.ts";
+import type { BugReportV1 } from "../inbox/report-schema.ts";
+import type { SloplineConfig } from "../app/config.ts";
+import { SloplineError } from "../shared/errors.ts";
+
+export interface IssueSummary { number: number; title: string; state: string; labels: string[]; url: string }
+export interface IssueDetail extends IssueSummary { body: string; comments: Array<{ author: string; body: string; createdAt: string }> }
+export interface PublishedIssue { number: number; url: string }
+export interface GitHubGateway {
+  installationToken(): Promise<string>;
+  validateAccess(): Promise<void>;
+  searchIssues(query: string, state?: "open" | "closed" | "all"): Promise<IssueSummary[]>;
+  getIssue(number: number): Promise<IssueDetail | null>;
+  findByMarker(marker: string): Promise<PublishedIssue | null>;
+  createIssue(title: string, body: string, labels: string[]): Promise<PublishedIssue>;
+}
+
+export class GitHubAppGateway implements GitHubGateway {
+  private authPromise?: ReturnType<typeof createAppAuth>;
+  constructor(private readonly config: SloplineConfig["github"]) {}
+
+  private async auth() {
+    if (!this.authPromise) {
+      const metadata = await stat(this.config.privateKeyPath);
+      if ((metadata.mode & 0o077) !== 0) throw new SloplineError(`GitHub App private key ${this.config.privateKeyPath} must not be accessible by group or others`, "configuration");
+      this.authPromise = createAppAuth({ appId: this.config.appId, installationId: this.config.installationId, privateKey: await readFile(this.config.privateKeyPath, "utf8") });
+    }
+    return this.authPromise;
+  }
+  async installationToken(): Promise<string> { return (await (await this.auth())({ type: "installation" })).token; }
+  private async client(): Promise<Octokit> { return new Octokit({ auth: await this.installationToken() }); }
+  async validateAccess(): Promise<void> { await (await this.client()).rest.repos.get({ owner: this.config.owner, repo: this.config.repo }); }
+  async searchIssues(query: string, state: "open" | "closed" | "all" = "all"): Promise<IssueSummary[]> {
+    if (/\b(repo|org|user):|\bis:pr\b|\bOR\b/i.test(query)) throw new SloplineError("Issue search cannot override the configured repository or resource type", "validation");
+    const q = `${query.slice(0, 1_000)} repo:${this.config.owner}/${this.config.repo} is:issue${state === "all" ? "" : ` is:${state}`}`;
+    const response = await (await this.client()).rest.search.issuesAndPullRequests({ q, per_page: 20 });
+    return response.data.items.filter((item) => !("pull_request" in item)).map((item) => ({ number: item.number, title: item.title, state: item.state, labels: item.labels.map((l) => typeof l === "string" ? l : l.name ?? ""), url: item.html_url }));
+  }
+  async getIssue(number: number): Promise<IssueDetail | null> {
+    try {
+      const octokit = await this.client();
+      const [issue, comments] = await Promise.all([
+        octokit.rest.issues.get({ owner: this.config.owner, repo: this.config.repo, issue_number: number }),
+        octokit.rest.issues.listComments({ owner: this.config.owner, repo: this.config.repo, issue_number: number, per_page: 100 }),
+      ]);
+      return { number, title: issue.data.title, state: issue.data.state, labels: issue.data.labels.map((l) => typeof l === "string" ? l : l.name ?? ""), url: issue.data.html_url,
+        body: issue.data.body ?? "", comments: comments.data.map((c) => ({ author: c.user?.login ?? "unknown", body: c.body ?? "", createdAt: c.created_at })) };
+    } catch (error: any) { if (error?.status === 404) return null; throw error; }
+  }
+  async findByMarker(marker: string): Promise<PublishedIssue | null> {
+    const octokit = await this.client();
+    const response = await octokit.rest.issues.listForRepo({ owner: this.config.owner, repo: this.config.repo, state: "all", sort: "created", direction: "desc", per_page: 100 });
+    const exact = response.data.find((item) => !("pull_request" in item) && item.body?.includes(`<!-- ${marker} -->`));
+    if (exact) return { number: exact.number, url: exact.html_url };
+    const indexed = await octokit.rest.search.issuesAndPullRequests({ q: `"${marker}" repo:${this.config.owner}/${this.config.repo} is:issue`, per_page: 10 });
+    const older = indexed.data.items.find((item) => item.body?.includes(`<!-- ${marker} -->`));
+    return older ? { number: older.number, url: older.html_url } : null;
+  }
+  async createIssue(title: string, body: string, labels: string[]): Promise<PublishedIssue> {
+    const octokit = await this.client();
+    for (const label of labels) {
+      try { await octokit.rest.issues.getLabel({ owner: this.config.owner, repo: this.config.repo, name: label }); }
+      catch (error: any) {
+        if (error?.status !== 404) throw error;
+        await octokit.rest.issues.createLabel({ owner: this.config.owner, repo: this.config.repo, name: label, color: "d4c5f9", description: "Created by Slopline for reports needing developer verification" });
+      }
+    }
+    const response = await octokit.rest.issues.create({ owner: this.config.owner, repo: this.config.repo, title: title.slice(0, 256), body, labels });
+    return { number: response.data.number, url: response.data.html_url };
+  }
+}
+
+export function issueMarker(reportId: string): string { return `slopline-report:${reportId}`; }
+
+export function renderIssue(report: BugReportV1, result: InvestigationResult, reportId: string, commit: string): { title: string; body: string; labels: string[]; marker: string } {
+  if (result.disposition !== "create" && result.disposition !== "needs-verification") throw new SloplineError("Suppressed results cannot be rendered as issues", "terminal");
+  const marker = issueMarker(reportId);
+  const evidence = result.evidence.length ? result.evidence.map((item) => `- ${item.claim}${item.source ? ` — \`${item.source}\`` : ""}`).join("\n") : "- No concrete evidence collected";
+  const locations = result.suspectedLocations.length ? result.suspectedLocations.map((item) => `- \`${item}\``).join("\n") : "- Unknown";
+  const missing = result.missingInformation.length ? result.missingInformation.map((item) => `- ${item}`).join("\n") : "- None identified";
+  const steps = report.reproductionSteps?.length ? report.reproductionSteps.map((step, i) => `${i + 1}. ${step}`).join("\n") : "Not provided.";
+  const runtime = JSON.stringify({ app: report.app, environment: report.environment, attachmentReferences: report.attachmentReferences }, null, 2);
+  const content = `## User report\n\n${report.description}\n\n### Observed\n\n${report.observedBehavior ?? "Not separately provided."}\n\n### Expected\n\n${report.expectedBehavior ?? "Not separately provided."}\n\n### Reproduction steps\n\n${steps}\n\n### Runtime context\n\n\`\`\`json\n${runtime}\n\`\`\`\n\n## Agent investigation\n\n${result.summary}\n\n${result.analysis}\n\n### Evidence\n\n${evidence}\n\n### Suspected source locations\n\n${locations}\n\n### Reproduction hypothesis\n\n${result.reproductionHypothesis ?? "Not established."}\n\n### Missing information\n\n${missing}`;
+  const footer = `\n\n---\nInvestigated commit: \`${commit}\`  \nConfidence: ${Math.round(result.confidence * 100)}%\n\n<!-- ${marker} -->`;
+  const limit = 64_000;
+  const truncated = content.length + footer.length > limit;
+  const notice = "\n\n> The rendered issue was truncated. The complete report remains in Slopline's durable store and investigation artifact.";
+  const body = truncated ? `${content.slice(0, limit - footer.length - notice.length)}${notice}${footer}` : `${content}${footer}`;
+  return { title: result.title, body, labels: result.disposition === "needs-verification" ? ["needs-verification"] : [], marker };
+}

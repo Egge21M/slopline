@@ -1,0 +1,10 @@
+.git
+.env
+node_modules
+test
+docs
+coverage
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+work

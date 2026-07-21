@@ -1,0 +1,27 @@
+{
+  "name": "slopline",
+  "module": "index.ts",
+  "type": "module",
+  "private": true,
+  "bin": {
+    "slopline": "./index.ts"
+  },
+  "scripts": {
+    "start": "bun run index.ts run",
+    "check": "tsc --noEmit",
+    "test": "bun test",
+    "schema": "bun run src/app/schema.ts"
+  },
+  "devDependencies": {
+    "@types/bun": "1.3.14",
+    "@types/node": "22.19.0",
+    "typescript": "5.9.3"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "0.80.10",
+    "@octokit/auth-app": "8.2.0",
+    "@octokit/rest": "22.0.1",
+    "nostr-tools": "2.24.0",
+    "typebox": "1.3.6"
+  }
+}
