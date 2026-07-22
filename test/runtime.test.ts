@@ -67,10 +67,10 @@ class FakeGitHub implements GitHubRuntime {
 }
 
 class FailingGitHub extends FakeGitHub {
-  constructor(private readonly failingName: string) { super(); }
+  constructor(private readonly failingName: string, private readonly reason = `cannot validate ${failingName}`) { super(); }
   override async validateRepository(repository: RepositoryConfig, requirements: RepositoryRequirements) {
     const result = await super.validateRepository(repository, requirements);
-    if (repository.name === this.failingName) throw new Error(`cannot validate ${repository.name}`);
+    if (repository.name === this.failingName) throw new Error(this.reason);
     return result;
   }
 }
@@ -179,3 +179,42 @@ test("aborts startup without persisting a partial Project catalog", async () => 
   expect(recovered.projects.map((project) => project.source.name)).toEqual(["replacement-first", "replacement-second"]);
   recovered.close();
 });
+
+for (const scenario of [
+  { name: "an inaccessible Issue Repository", repository: "second-issues", reason: "issue repository inaccessible" },
+  { name: "missing Source Repository contents permission", repository: "second-source", reason: "contents permission missing" },
+  { name: "missing Issue Repository write permission", repository: "second-issues", reason: "issues permission missing" },
+  { name: "a nonexistent explicit Source branch", repository: "second-source", reason: "explicit branch missing", branch: "missing" },
+  { name: "a nonexistent resolved Source branch", repository: "second-source", reason: "resolved branch missing" },
+]) {
+  test(`aborts all Projects for ${scenario.name}`, async () => {
+    const root = await mkdtemp(join(tmpdir(), "slopline-startup-matrix-")); roots.push(root);
+    const path = join(root, "slopline.yaml");
+    const projects = (firstSource: string, secondSource: string, secondIssues: string) => `  - id: first-app
+    intakeSecrets: ["${"01".repeat(32)}"]
+    source:
+      owner: example
+      name: ${firstSource}
+      installationId: 11
+  - id: second-app
+    intakeSecrets: ["${"02".repeat(32)}"]
+    source:
+      owner: example
+      name: ${secondSource}
+      installationId: 12${scenario.branch ? `\n      branch: ${scenario.branch}` : ""}
+    issues:
+      owner: example
+      name: ${secondIssues}
+      installationId: 13
+`;
+    await writeFile(path, yaml(projects("first-source", "second-source", "second-issues")));
+    await expect(createRuntime(await loadConfigFile(path), {
+      github: new FailingGitHub(scenario.repository, scenario.reason), investigator: fakePi, piVersion: "test",
+    })).rejects.toThrow(scenario.reason);
+
+    await writeFile(path, yaml(projects("replacement-first", "replacement-second", "replacement-issues")));
+    const recovered = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+    expect(recovered.projects.map((project) => project.source.name)).toEqual(["replacement-first", "replacement-second"]);
+    recovered.close();
+  });
+}

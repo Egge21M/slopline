@@ -43,6 +43,9 @@ export class GitHubAppRuntime implements GitHubRuntime {
     const gateway = this.forRepository(repository);
     const client = new Octokit({ auth: await gateway.installationToken() });
     const response = await client.rest.repos.get({ owner: repository.owner, repo: repository.name });
+    if (requirements.issues === "write" && (!response.data.has_issues || response.data.archived)) {
+      throw new SloplineError(`GitHub repository ${repository.owner}/${repository.name} must be writable with Issues enabled`, "configuration");
+    }
     const defaultBranch = response.data.default_branch;
     if (requirements.contents === "read") {
       const branch = repository.branch ?? defaultBranch;
