@@ -34,10 +34,16 @@ process.stdin.once("data", () => {
 setTimeout(() => process.exit(2), 5000);
 `); await chmod(executable, 0o700);
   const config: SloplineConfig = {
+    schema: "slopline.config.v1",
+    inbox: { privateKey: "00".repeat(32), relays: ["wss://relay.example"] },
+    storage: { databasePath: join(root, "db"), investigationRoot },
     databasePath: join(root, "db"), investigationRoot, nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
-    github: { appId: 1, installationId: 1, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
-    pi: { provider: "fake", model: "fake", thinking: "off", fastMode: true, executable, timeoutMs: 3_000, credentialEnv: [] },
+    github: { appId: 1, privateKey: "fake" },
+    pi: { provider: "fake", model: "fake", reasoning: "off", fastMode: true, executable, timeoutMs: 3_000, credentials: {} },
     queue: { leaseMs: 1_000, pollMs: 10, maxAttempts: 1, backoffBaseMs: 10, backoffMaxMs: 10 },
+    rateLimits: { maxReportBytes: 1_000, senderPerHour: 10, globalPerHour: 10 },
+    logging: { level: "error" },
+    projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 1, branch: "main" } }],
     reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, shell: { timeoutMs: 1_000, maxOutputBytes: 1_000 },
     preparationCommands: [], logLevel: "error",
   };

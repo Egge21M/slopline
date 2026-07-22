@@ -11,8 +11,6 @@ import { InvestigationBridge } from "./bridge.ts";
 export interface InvestigationInput { reportId: string; workspace: PreparedWorkspace }
 export interface Investigator { investigate(input: InvestigationInput): Promise<InvestigationResult> }
 
-const apiKeyVariables: Record<string, string> = { anthropic: "ANTHROPIC_API_KEY", openai: "OPENAI_API_KEY", google: "GEMINI_API_KEY", groq: "GROQ_API_KEY", openrouter: "OPENROUTER_API_KEY", xai: "XAI_API_KEY", mistral: "MISTRAL_API_KEY", deepseek: "DEEPSEEK_API_KEY" };
-
 export class PiInvestigator implements Investigator {
   constructor(private readonly config: SloplineConfig, private readonly github: GitHubGateway, private readonly logger: Logger) {}
   async investigate(input: InvestigationInput): Promise<InvestigationResult> {
@@ -29,16 +27,10 @@ export class PiInvestigator implements Investigator {
       SLOPLINE_SHELL_TIMEOUT_MS: String(this.config.shell.timeoutMs), SLOPLINE_SHELL_MAX_OUTPUT_BYTES: String(this.config.shell.maxOutputBytes),
       SLOPLINE_PI_FAST_MODE: String(this.config.pi.fastMode),
     };
-    const defaultVariable = apiKeyVariables[this.config.pi.provider];
-    const credentialNames = this.config.pi.credentialEnv.length ? this.config.pi.credentialEnv : defaultVariable ? [defaultVariable] : [];
-    if (this.config.pi.apiKey && credentialNames.length !== 1) throw new SloplineError("SLOPLINE_PI_API_KEY requires exactly one SLOPLINE_PI_CREDENTIAL_ENV name for this provider", "configuration");
-    for (const name of credentialNames) {
-      const value = this.config.pi.apiKey ?? process.env[name];
-      if (value) env[name] = value;
-    }
+    Object.assign(env, this.config.pi.credentials);
     const argv = [this.config.pi.executable, "--mode", "rpc", "--no-session", "--no-extensions", "--no-skills", "--no-context-files", "--no-builtin-tools",
       "--extension", extension, "--tools", "shell,search_issues,get_issue,submit_investigation", "--provider", this.config.pi.provider, "--model", this.config.pi.model,
-      "--thinking", this.config.pi.thinking, "--system-prompt", "You are Slopline's autonomous bug investigator. Use only supplied tools and submit structured evidence."];
+      "--thinking", this.config.pi.reasoning, "--system-prompt", "You are Slopline's autonomous bug investigator. Use only supplied tools and submit structured evidence."];
     const controller = new AbortController(); const timer = setTimeout(() => controller.abort(), this.config.pi.timeoutMs);
     let processHandle: ReturnType<typeof Bun.spawn> | undefined;
     try {
@@ -46,7 +38,7 @@ export class PiInvestigator implements Investigator {
       const proc = Bun.spawn(argv, { cwd: input.workspace.path, env, stdin: "pipe", stdout: "pipe", stderr: "pipe", signal: controller.signal });
       processHandle = proc;
       this.logger.log("debug", "pi.started", { ...context, pid: proc.pid, provider: this.config.pi.provider, model: this.config.pi.model,
-        thinking: this.config.pi.thinking, timeoutMs: this.config.pi.timeoutMs });
+        thinking: this.config.pi.reasoning, timeoutMs: this.config.pi.timeoutMs });
       proc.stdin.write(`${JSON.stringify({ id: "investigate", type: "prompt", message: prompt })}\n`); await proc.stdin.flush();
       const stderrPromise = readTail(proc.stderr, 8_000);
       const completion = await Promise.race([
