@@ -27,7 +27,8 @@ pi:
   fastMode: false
   executable: /usr/bin/false
   timeoutMs: 1000
-  credentials: {}
+  credentials:
+    FAKE_API_KEY: embedded-test-credential
 queue:
   leaseMs: 60000
   pollMs: 10

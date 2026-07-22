@@ -148,3 +148,13 @@ test("rejects whitespace in place of required credential material", async () => 
   const blank = validConfigYaml.replace("  privateKey: fake-private-key", '  privateKey: "   "');
   await expect(loadYaml(blank)).rejects.toThrow("Configuration does not match slopline.config.v1");
 });
+
+test("rejects an empty Pi credential set", async () => {
+  const empty = validConfigYaml.replace("  credentials:\n    FAKE_API_KEY: embedded-secret", "  credentials: {}");
+  await expect(loadYaml(empty)).rejects.toThrow("pi.credentials must contain embedded credential material");
+});
+
+test("rejects a relay URL without a host", async () => {
+  const invalid = validConfigYaml.replace("wss://relay.example", "wss://");
+  await expect(loadYaml(invalid)).rejects.toThrow("Invalid Inbox relay URL wss://");
+});

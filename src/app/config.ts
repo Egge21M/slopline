@@ -31,7 +31,7 @@ const ConfigFileSchema = Type.Object({
   pi: Type.Object({
     provider: NonBlank, model: NonBlank, reasoning: NonBlank,
     fastMode: Type.Boolean(), executable: NonBlank, timeoutMs: PositiveInteger,
-    credentials: Type.Record(Type.String({ pattern: "^[A-Z][A-Z0-9_]*$" }), NonBlank),
+    credentials: Type.Record(Type.String(), NonBlank),
   }, strict),
   queue: Type.Object({
     leaseMs: PositiveInteger, pollMs: PositiveInteger, maxAttempts: PositiveInteger,
@@ -74,6 +74,13 @@ export async function loadConfigFile(path: string): Promise<SloplineConfig> {
   }
   if (!Value.Check(ConfigFileSchema, value)) throw new SloplineError("Configuration does not match slopline.config.v1", "configuration");
   const parsed = value as ParsedConfigFile;
+  for (const relay of parsed.inbox.relays) {
+    let url: URL;
+    try { url = new URL(relay); }
+    catch { throw new SloplineError(`Invalid Inbox relay URL ${relay}`, "configuration"); }
+    if (!["ws:", "wss:"].includes(url.protocol) || !url.hostname) throw new SloplineError(`Invalid Inbox relay URL ${relay}`, "configuration");
+  }
+  if (new Set(parsed.inbox.relays).size !== parsed.inbox.relays.length) throw new SloplineError("Inbox relay URLs must be unique", "configuration");
   const projectIds = new Set<string>();
   const intakeSecrets = new Set<string>();
   const repositoryOwners = new Map<string, string>();
@@ -96,7 +103,9 @@ export async function loadConfigFile(path: string): Promise<SloplineConfig> {
   if (parsed.queue.backoffBaseMs > parsed.queue.backoffMaxMs) {
     throw new SloplineError("queue.backoffBaseMs cannot exceed queue.backoffMaxMs", "configuration");
   }
-  if (Object.keys(parsed.pi.credentials).some((name) => !/^[A-Z][A-Z0-9_]*$/.test(name))) {
+  const credentialNames = Object.keys(parsed.pi.credentials);
+  if (!credentialNames.length) throw new SloplineError("pi.credentials must contain embedded credential material", "configuration");
+  if (credentialNames.some((name) => !/^[A-Z][A-Z0-9_]*$/.test(name))) {
     throw new SloplineError("Configuration does not match slopline.config.v1", "configuration");
   }
   const base = dirname(absolutePath);
