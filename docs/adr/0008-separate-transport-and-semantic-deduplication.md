@@ -1,0 +1,3 @@
+# Separate transport and semantic deduplication
+
+Slopline deterministically suppresses only repeated deliveries with identical outer or inner Nostr event IDs. Every Accepted Report retains those IDs plus the sender public key, sender-created timestamp, and Slopline-received timestamp as minimal transport provenance. Bug Reports carry no client-chosen ID, and Slopline performs no content-hash or sender-level logical deduplication because separate users may legitimately report identical symptoms. Distinct accepted messages receive distinct local UUIDv4 Report IDs; the investigator handles semantic duplicate detection against the Project's Issue Repository.

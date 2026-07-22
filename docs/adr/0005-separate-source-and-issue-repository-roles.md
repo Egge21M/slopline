@@ -1,0 +1,3 @@
+# Separate Source and Issue Repository roles
+
+Every Project requires a Source Repository and may configure a separate Issue Repository; when the Issue Repository is omitted, it resolves to the Source Repository as a Unified Project. Slopline clones and creates Investigation worktrees only from the Source Repository, while Pi searches and retrieves issues exclusively from the resolved Issue Repository and Slopline publishes there. Each Source Repository and each resolved Issue Repository belongs to exactly one Project, keeping workspace ownership and whole-repository duplicate search authoritative. Shared repositories are deferred because they require explicit cross-Project scoping for mirrors, source inspection, issue searches, and manually created issues.
