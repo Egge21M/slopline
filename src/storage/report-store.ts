@@ -22,7 +22,15 @@ export type AcceptanceResult =
   | { status: "rejected"; reason: "invalid_submission" | "rate_limit"; projectId: string }
   | { status: "dropped" };
 export interface ClaimedReport { id: string; projectId: string; sender: string; report: BugReportV1; attempt: number; leaseToken: string }
-export interface AttemptRecord { reportId: string; attempt: number; commit: string; provider: string; model: string; piVersion: string }
+export interface AttemptContext {
+  reportId: string;
+  attempt: number;
+  projectId: string;
+  source: { owner: string; name: string };
+  provider: string;
+  model: string;
+  piVersion: string;
+}
 
 const migrations = [`
 CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL);
@@ -51,12 +59,13 @@ CREATE TABLE IF NOT EXISTS reports(
 );
 CREATE INDEX IF NOT EXISTS reports_due ON reports(state, next_attempt_at, lease_expires_at, accepted_order);
 CREATE TABLE IF NOT EXISTS attempts(
-  report_id TEXT NOT NULL REFERENCES reports(id), attempt INTEGER NOT NULL, started_at TEXT NOT NULL, finished_at TEXT,
+  report_id TEXT NOT NULL REFERENCES reports(id), attempt INTEGER NOT NULL, project_id TEXT NOT NULL REFERENCES project_bindings(project_id),
+  started_at TEXT NOT NULL, finished_at TEXT, source_owner TEXT, source_name TEXT,
   repository_commit TEXT, provider TEXT, model TEXT, pi_version TEXT, outcome TEXT, result_json TEXT, error TEXT,
   PRIMARY KEY(report_id, attempt)
 );
 CREATE TABLE IF NOT EXISTS publications(
-  report_id TEXT PRIMARY KEY REFERENCES reports(id), issue_number INTEGER NOT NULL, issue_url TEXT NOT NULL,
+  report_id TEXT PRIMARY KEY REFERENCES reports(id), project_id TEXT NOT NULL REFERENCES project_bindings(project_id), issue_number INTEGER NOT NULL, issue_url TEXT NOT NULL,
   marker TEXT UNIQUE NOT NULL, published_at TEXT NOT NULL
 );`];
 
@@ -89,6 +98,12 @@ export class ReportStore {
     }
     const reportColumns = this.db.query("PRAGMA table_info(reports)").all() as Array<{ name: string }>;
     if (!reportColumns.some((column) => column.name === "project_id")) {
+      throw new SloplineError("The pre-release database is incompatible with Project-aware persistence; remove it and restart", "configuration");
+    }
+    const attemptColumns = this.db.query("PRAGMA table_info(attempts)").all() as Array<{ name: string }>;
+    const publicationColumns = this.db.query("PRAGMA table_info(publications)").all() as Array<{ name: string }>;
+    if (!["project_id", "source_owner", "source_name"].every((name) => attemptColumns.some((column) => column.name === name))
+      || !publicationColumns.some((column) => column.name === "project_id")) {
       throw new SloplineError("The pre-release database is incompatible with Project-aware persistence; remove it and restart", "configuration");
     }
   }
@@ -157,7 +172,7 @@ export class ReportStore {
       const changed = this.db.query(`UPDATE reports SET state='investigating',attempt_count=?,lease_token=?,lease_expires_at=?,updated_at=?
         WHERE id=? AND state='received'`).run(attempt, token, new Date(now.getTime() + leaseMs).toISOString(), iso, id).changes;
       if (changed !== 1) return null;
-      this.db.query("INSERT INTO attempts(report_id,attempt,started_at) VALUES(?,?,?)").run(id, attempt, iso);
+      this.db.query("INSERT INTO attempts(report_id,attempt,started_at,project_id) VALUES(?,?,?,?)").run(id, attempt, iso, String(row.project_id));
       return { id, projectId: String(row.project_id), sender: String(row.sender_public_key), report: JSON.parse(String(row.report_json)), attempt, leaseToken: token };
     })();
   }
@@ -167,9 +182,12 @@ export class ReportStore {
       new Date(now.getTime() + leaseMs).toISOString(), now.toISOString(), report.id, report.leaseToken).changes === 1;
   }
 
-  startAttempt(record: AttemptRecord): void {
-    this.db.query(`UPDATE attempts SET repository_commit=?,provider=?,model=?,pi_version=? WHERE report_id=? AND attempt=?`).run(
-      record.commit, record.provider, record.model, record.piVersion, record.reportId, record.attempt);
+  recordAttemptContext(record: AttemptContext): void {
+    this.db.query(`UPDATE attempts SET project_id=?,source_owner=?,source_name=?,provider=?,model=?,pi_version=? WHERE report_id=? AND attempt=?`).run(
+      record.projectId, record.source.owner, record.source.name, record.provider, record.model, record.piVersion, record.reportId, record.attempt);
+  }
+  recordAttemptCommit(reportId: string, attempt: number, commit: string): void {
+    this.db.query("UPDATE attempts SET repository_commit=? WHERE report_id=? AND attempt=?").run(commit, reportId, attempt);
   }
   completeSuppressed(report: ClaimedReport, result: InvestigationResult): void {
     const now = this.clock.now().toISOString();
@@ -184,7 +202,8 @@ export class ReportStore {
     const now = this.clock.now().toISOString();
     this.db.transaction(() => {
       this.assertLease(report);
-      this.db.query("INSERT OR IGNORE INTO publications(report_id,issue_number,issue_url,marker,published_at) VALUES(?,?,?,?,?)").run(report.id, issueNumber, issueUrl, marker, now);
+      this.db.query("INSERT OR IGNORE INTO publications(report_id,project_id,issue_number,issue_url,marker,published_at) VALUES(?,?,?,?,?,?)").run(
+        report.id, report.projectId, issueNumber, issueUrl, marker, now);
       this.db.query("UPDATE attempts SET finished_at=?,outcome=?,result_json=? WHERE report_id=? AND attempt=?").run(now, "issue_created", JSON.stringify(result), report.id, report.attempt);
       this.db.query("UPDATE reports SET state='issue_created',lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE id=?").run(now, report.id);
     })();

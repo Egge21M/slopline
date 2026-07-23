@@ -48,12 +48,15 @@ setTimeout(() => process.exit(2), 5000);
     preparationCommands: [], logLevel: "error",
   };
   const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, github, logger);
-  const received = await investigator.investigate({ reportId: "report", workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
+  const received = await investigator.investigate({ projectId: "project", sourceRepository: "owner/source", reportId: "report",
+    workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
   expect(received).toEqual(result); expect(await Bun.file(join(investigationRoot, "runtime", "report-1")).exists()).toBeFalse();
   expect(logger.records.map((record) => record.event)).toContain("pi.bridge_request");
   expect(logger.records.map((record) => record.event)).toContain("pi.bridge_completed");
   expect(logger.records.find((record) => record.event === "pi.rpc_event" && record.fields.rpcEvent === "agent_settled")).toBeDefined();
-  expect(logger.records.find((record) => record.event === "pi.completed")?.fields.disposition).toBe("create");
+  const completed = logger.records.find((record) => record.event === "pi.completed");
+  expect(completed?.fields.disposition).toBe("create");
+  expect(completed?.fields).toMatchObject({ projectId: "project", sourceRepository: "owner/source", reportId: "report", attempt: 1, commit: "abc" });
 });
 
 test("Pi RPC debug summaries expose stop and tool status without transcript contents", () => {
