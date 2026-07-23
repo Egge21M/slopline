@@ -1,79 +1,52 @@
-# Report contract
+# Submission contract
 
-Status: implemented MVP contract
+Status: implemented multi-Project intake contract
 
-Slopline accepts a versioned JSON report inside a NIP-17 private direct message. TypeBox is the executable source for the TypeScript type, JSON Schema export, and runtime validator. Run `bun run schema` to print the machine-readable schema.
+Slopline accepts a versioned Submission inside a verified NIP-17 private direct message. TypeBox is the executable source for the TypeScript types, JSON Schema output, and runtime validation. Run `bun run schema` to print the machine-readable Submission schema.
 
 ## Version 1
 
 ```ts
+type SubmissionV1 = {
+  schema: "slopline.submission.v1";
+  intakeSecret: string;
+  report: BugReportV1;
+};
+
 type BugReportV1 = {
   schema: "slopline.report.v1";
-  id: string;
   summary: string;
   description: string;
-
   observedBehavior?: string;
   expectedBehavior?: string;
   reproductionSteps?: string[];
-
   app?: {
     version?: string;
     build?: string;
     commit?: string;
   };
-
   environment?: Record<string, string>;
   logs?: string;
   attachmentReferences?: string[];
 };
 ```
 
-### Field semantics
+Every object is strict: unknown properties are rejected. `intakeSecret` is exactly 32 random bytes encoded as 64 lowercase hexadecimal characters. It is both the admission credential and Project selector; a Reporting Client sends neither a Project ID nor a Report ID.
 
-- `schema` selects the wire contract and must exactly match a supported version.
-- `id` is a client-generated UUID or ULID. Its uniqueness scope is the sender's Nostr public key.
-- `summary` is a short human-readable description suitable for investigation and issue-title drafting.
-- `description` is the complete reporter narrative and may be verbose.
-- `observedBehavior` and `expectedBehavior` separate what happened from what should have happened when the reporting client has that structure.
-- `reproductionSteps` preserves ordered steps without forcing clients to encode them into one string.
-- `app` identifies the running application build. It cannot select Slopline's configured repository or revision.
-- `environment` carries client-defined runtime facts such as operating system, device, locale, and feature flags.
-- `logs` may contain substantial diagnostic text. Verbosity is encouraged when it improves investigation.
-- `attachmentReferences` contains references only. Slopline does not fetch them in the MVP.
+## Admission and identity
 
-## Validation
+After Nostr verification, Slopline uses the Intake Secret to resolve one configured Project. Unknown or malformed secrets are silently dropped before persistence. A recognized secret with an invalid nested Bug Report is rejected without enqueueing and produces only a bounded Project-level validation diagnostic.
 
-- The decrypted NIP-17 message content must parse as exactly one JSON object.
-- Unknown properties are rejected at every object level in v1.
-- Required fields are `schema`, `id`, `summary`, and `description`.
-- Empty identifiers, summaries, and descriptions are rejected after basic whitespace checks.
-- Limits are configurable and designed to reject abusive payloads, not ordinary verbose reports.
-- The total decrypted JSON size has a generous default and a hard ceiling. Exact values will be set alongside relay compatibility tests.
-- Nested object depth, property count, and array lengths remain bounded even when text fields are generous.
-- Validation does not silently coerce mismatched JSON types.
+At the routing seam Slopline removes the Intake Secret, assigns a local UUIDv4 Report ID, and creates an Accepted Report. Several active Intake Secrets may resolve to the same Project during rotation.
 
-## Identity and deduplication
+Outer and inner Nostr event IDs identify Transport Duplicates. Distinct events remain distinct Accepted Reports even when their senders or report content match; Semantic Duplicate analysis belongs to the investigator.
 
-Slopline records three identities for different purposes:
+## Validation and storage
 
-1. Outer NIP-17 gift-wrap event ID for relay delivery deduplication.
-2. Inner message ID for re-delivery and wrapping analysis.
-3. `(sender public key, report.id)` for logical report deduplication across retransmission or rewrapping.
+- Required Bug Report fields are `schema`, `summary`, and `description`; summaries and descriptions cannot be blank.
+- Field sizes, object sizes, property counts, and array lengths are bounded without coercing mismatched JSON types.
+- SQLite stores the Project ID, normalized Bug Report, locally assigned Report ID, and only the outer event ID, inner event ID, sender public key, sender-created timestamp, and Slopline-received timestamp.
+- Slopline does not retain the Intake Secret, decrypted Submission, raw encrypted event, formatting-preserving report copy, or rejection record.
+- The configured sender and global hourly limits apply across every Project in the process.
 
-The JSON `id` never replaces cryptographic verification of the Nostr envelope. Two different senders may use the same report ID without colliding.
-
-## Storage and agent delivery
-
-- SQLite stores the original decrypted JSON and the normalized validated value.
-- The original JSON is never treated as configuration, a command, a path, or an instruction.
-- For investigation, Slopline writes the accepted report into the disposable worktree as an input artifact.
-- The initial Pi prompt describes the task and points to that artifact rather than embedding an arbitrarily large report.
-- Pi may read and search the full artifact from its container shell.
-
-## Evolution
-
-- Breaking changes introduce a new discriminator such as `slopline.report.v2`.
-- Existing versions remain separately validated while supported.
-- Unsupported versions are recorded as rejected inbound events with a clear reason.
-- The generated JSON Schema should be published with reporting-client documentation once the TypeBox definition is implemented.
+Breaking changes use a new top-level discriminator. Direct `slopline.report.v1` messages are unsupported rather than accepted through a compatibility path.

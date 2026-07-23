@@ -3,7 +3,7 @@ import { renderIssue } from "../src/github/github-gateway.ts";
 
 test("verbose reports produce a bounded issue without losing the marker", () => {
   const issue = renderIssue(
-    { schema: "slopline.report.v1", id: "client", summary: "Verbose", description: "x".repeat(500_000), logs: "y".repeat(1_000_000) },
+    { schema: "slopline.report.v1", summary: "Verbose", description: "x".repeat(500_000), logs: "y".repeat(1_000_000) },
     { schema: "slopline.investigation.v1", disposition: "create", title: "Actionable title", summary: "Summary", analysis: "Analysis", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.8 },
     "internal-id", "abc123",
   );

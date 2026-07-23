@@ -49,23 +49,27 @@ class CapturingLogger extends Logger {
 test("pipeline creates one needs-verification issue and records the publication", async () => {
   const dir = await mkdtemp(join(tmpdir(), "slopline-pipeline-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
   const store = new ReportStore(join(dir, "db.sqlite"), clock);
-  const payload = { schema: "slopline.report.v1" as const, id: "client", summary: "Save crashes", description: "It exits." };
-  const accepted = store.accept({ outerId: "o1", innerId: "i1", sender: "a".repeat(64), createdAt: 1, content: JSON.stringify(payload), rawOuter: "{}" }, payload);
+  store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+  const payload = { schema: "slopline.report.v1" as const, summary: "Save crashes", description: "It exits." };
+  const accepted = store.accept({ projectId: "project", report: payload, outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
   const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.", analysis: "The code path is plausible but no reproducer was available.", evidence: [{ claim: "save.ts dereferences an optional value", source: "src/save.ts:10" }], suspectedLocations: ["src/save.ts:10"], missingInformation: ["Exact input"], confidence: 0.6 };
   const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub(); const logger = new CapturingLogger("debug");
   const pipeline = new TriagePipeline(store, workspace, investigator, github, config, { delayMs: () => 10 }, clock, logger, "test");
   expect((await pipeline.processNext()).status).toBe("issue_created"); expect(workspace.disposed).toBeTrue(); expect(github.created?.labels).toEqual(["needs-verification"]);
-  expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId!)?.issueNumber).toBe(42);
+  expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId)?.issueNumber).toBe(42);
   expect(logger.records.map((record) => record.event)).toEqual(expect.arrayContaining(["triage.workspace_prepared", "triage.investigation_completed",
     "triage.issue_rendered", "triage.issue_lookup_completed", "triage.issue_publish_started", "triage.issue_published", "triage.publication_recorded"]));
-  const row = store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId!) as { state: string }; expect(row.state).toBe("issue_created"); store.close();
+  const row = store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId) as { state: string }; expect(row.state).toBe("issue_created"); store.close();
 });
 
 test("pipeline retries a transient investigator failure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "slopline-retry-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
-  const store = new ReportStore(join(dir, "db.sqlite"), clock); const payload = { schema: "slopline.report.v1" as const, id: "client", summary: "Broken", description: "Details" };
-  const accepted = store.accept({ outerId: "o1", innerId: "i1", sender: "a".repeat(64), createdAt: 1, content: JSON.stringify(payload), rawOuter: "{}" }, payload);
+  const store = new ReportStore(join(dir, "db.sqlite"), clock); store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+  const payload = { schema: "slopline.report.v1" as const, summary: "Broken", description: "Details" };
+  const accepted = store.accept({ projectId: "project", report: payload, outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
   const pipeline = new TriagePipeline(store, new FakeWorkspace(), { investigate: async () => { throw new Error("provider unavailable"); } }, new FakeGitHub(), config, { delayMs: () => 10 }, clock, new Logger("error"), "test");
-  expect((await pipeline.processNext()).status).toBe("retried"); const row = store.db.query("SELECT state,next_attempt_at FROM reports WHERE id=?").get(accepted.reportId!) as { state: string; next_attempt_at: string };
+  expect((await pipeline.processNext()).status).toBe("retried"); const row = store.db.query("SELECT state,next_attempt_at FROM reports WHERE id=?").get(accepted.reportId) as { state: string; next_attempt_at: string };
   expect(row.state).toBe("received"); expect(row.next_attempt_at).toBe(new Date(now.getTime() + 10).toISOString()); store.close();
 });

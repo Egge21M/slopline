@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { Database } from "bun:sqlite";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfigFile, type RepositoryConfig } from "../src/app/config.ts";
@@ -49,21 +50,25 @@ ${projects}`;
 }
 
 class FakeRepositoryGateway implements GitHubGateway {
+  createdBodies: string[] = [];
   async installationToken() { return "token"; }
   async validateAccess() {}
   async searchIssues(): Promise<IssueSummary[]> { return []; }
   async getIssue(): Promise<IssueDetail | null> { return null; }
   async findByMarker(): Promise<PublishedIssue | null> { return null; }
-  async createIssue(): Promise<PublishedIssue> { return { number: 1, url: "https://example.test/issues/1" }; }
+  async createIssue(_title: string, body: string): Promise<PublishedIssue> {
+    this.createdBodies.push(body); return { number: this.createdBodies.length, url: `https://example.test/issues/${this.createdBodies.length}` };
+  }
 }
 
 class FakeGitHub implements GitHubRuntime {
   validations: Array<{ repository: RepositoryConfig; requirements: RepositoryRequirements }> = [];
+  readonly gateway = new FakeRepositoryGateway();
   async validateRepository(repository: RepositoryConfig, requirements: RepositoryRequirements) {
     this.validations.push({ repository, requirements });
     return { defaultBranch: `default-${repository.name}` };
   }
-  forRepository(): GitHubGateway { return new FakeRepositoryGateway(); }
+  forRepository(): GitHubGateway { return this.gateway; }
 }
 
 class FailingGitHub extends FakeGitHub {
@@ -76,6 +81,241 @@ class FailingGitHub extends FakeGitHub {
 }
 
 const fakePi: Investigator = { investigate: async () => { throw new Error("not called during startup"); } };
+
+function verifiedMessage(content: unknown, outerId: string, innerId = `${outerId}-inner`, sender = "a".repeat(64)) {
+  return verifiedContent(JSON.stringify(content), outerId, innerId, sender);
+}
+
+function verifiedContent(content: string, outerId: string, innerId = `${outerId}-inner`, sender = "a".repeat(64)) {
+  return { outerId, innerId, sender, createdAt: 1_700_000_000, content };
+}
+
+async function git(args: string[], cwd: string): Promise<void> {
+  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
+  const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
+  if (exitCode !== 0) throw new Error(`git ${args[0]} failed: ${stderr}`);
+}
+
+test("routes rotating Intake Secrets into one sanitized global FIFO", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-admission-")); roots.push(root);
+  const path = join(root, "slopline.yaml");
+  const firstSecret = "01".repeat(32); const rotatedSecret = "02".repeat(32); const secondSecret = "03".repeat(32);
+  await writeFile(path, yaml(`  - id: first-app
+    intakeSecrets: ["${firstSecret}", "${rotatedSecret}"]
+    source:
+      owner: example
+      name: first
+      installationId: 11
+  - id: second-app
+    intakeSecrets: ["${secondSecret}"]
+    source:
+      owner: example
+      name: second
+      installationId: 12
+`));
+  const runtime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+  const report = { schema: "slopline.report.v1", summary: "Save crashes", description: "The process exits." } as const;
+  const accepted = [
+    runtime.acceptVerifiedMessage(verifiedContent(`{\n  "schema": "slopline.submission.v1",\n  "intakeSecret": "${firstSecret}",\n  "report": { "schema": "slopline.report.v1", "summary": "Save crashes", "description": "The process exits." }\n}\n`, "outer-1")),
+    runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret: rotatedSecret, report }, "outer-2")),
+    runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret: secondSecret, report }, "outer-3")),
+  ];
+  expect(accepted.map((result) => result.status === "accepted" ? result.projectId : null)).toEqual(["first-app", "first-app", "second-app"]);
+  for (const result of accepted) {
+    expect(result.status).toBe("accepted");
+    if (result.status === "accepted") expect(result.reportId).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  }
+  runtime.close();
+
+  const databasePath = join(root, "data/slopline.sqlite");
+  const db = new Database(databasePath, { readonly: true, strict: true });
+  const rows = db.query(`SELECT id,project_id,outer_id,inner_id,sender_public_key,sender_created_at,report_json FROM reports ORDER BY accepted_order`).all() as Array<Record<string, unknown>>;
+  const reportIds = accepted.map((result) => result.status === "accepted" ? result.reportId : null);
+  expect(rows).toEqual([
+    { id: reportIds[0], project_id: "first-app", outer_id: "outer-1", inner_id: "outer-1-inner", sender_public_key: "a".repeat(64), sender_created_at: 1_700_000_000, report_json: JSON.stringify(report) },
+    { id: reportIds[1], project_id: "first-app", outer_id: "outer-2", inner_id: "outer-2-inner", sender_public_key: "a".repeat(64), sender_created_at: 1_700_000_000, report_json: JSON.stringify(report) },
+    { id: reportIds[2], project_id: "second-app", outer_id: "outer-3", inner_id: "outer-3-inner", sender_public_key: "a".repeat(64), sender_created_at: 1_700_000_000, report_json: JSON.stringify(report) },
+  ]);
+  expect(db.query("SELECT name FROM sqlite_master WHERE type='table' AND name='inbound_events'").get()).toBeNull();
+  db.close();
+  const databaseBytes = await readFile(databasePath);
+  expect(databaseBytes.includes(firstSecret) || databaseBytes.includes(rotatedSecret) || databaseBytes.includes(secondSecret)).toBeFalse();
+});
+
+test("silently drops unknown or malformed Intake Secrets before persistence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-silent-drop-")); roots.push(root);
+  const path = join(root, "slopline.yaml"); const activeSecret = "01".repeat(32); const attackerMarker = "attacker-controlled-marker";
+  await writeFile(path, yaml(`  - id: first-app
+    intakeSecrets: ["${activeSecret}"]
+    source:
+      owner: example
+      name: first
+      installationId: 11
+`));
+  const lines: string[] = []; const originalError = console.error; console.error = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  try {
+    const runtime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+    expect(runtime.acceptVerifiedMessage(verifiedMessage({
+      schema: "slopline.submission.v1", intakeSecret: "ff".repeat(32),
+      report: { schema: "slopline.report.v1", summary: attackerMarker, description: "unknown secret" },
+    }, "unknown-outer"))).toEqual({ status: "dropped" });
+    expect(runtime.acceptVerifiedMessage(verifiedMessage({
+      schema: "slopline.submission.v1", intakeSecret: "not-a-secret",
+      report: { schema: "slopline.report.v1", summary: attackerMarker, description: "malformed secret" },
+    }, "malformed-outer"))).toEqual({ status: "dropped" });
+    expect(runtime.acceptVerifiedMessage(verifiedMessage({
+      schema: "slopline.report.v1", summary: attackerMarker, description: "legacy direct report" },
+    "legacy-outer"))).toEqual({ status: "dropped" });
+    runtime.close();
+  } finally { console.error = originalError; }
+  expect(lines).toEqual([]);
+  const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
+  expect(db.query("SELECT count(*) AS count FROM reports").get()).toEqual({ count: 0 });
+  db.close();
+});
+
+test("rejects an admitted invalid Bug Report with only a bounded Project diagnostic", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-invalid-report-")); roots.push(root);
+  const path = join(root, "slopline.yaml"); const activeSecret = "01".repeat(32); const attackerMarker = "private-invalid-report-marker";
+  await writeFile(path, yaml(`  - id: first-app
+    intakeSecrets: ["${activeSecret}"]
+    source:
+      owner: example
+      name: first
+      installationId: 11
+`).replace("level: error", "level: warn"));
+  const lines: string[] = []; const originalError = console.error; console.error = (...args: unknown[]) => { lines.push(args.map(String).join(" ")); };
+  try {
+    const runtime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+    expect(runtime.acceptVerifiedMessage(verifiedMessage({
+      schema: "slopline.submission.v1", intakeSecret: activeSecret,
+      report: { schema: "slopline.report.v1", summary: attackerMarker, description: "invalid", clientReportId: "forbidden" },
+    }, "invalid-outer"))).toEqual({ status: "rejected", reason: "invalid_submission", projectId: "first-app" });
+    runtime.close();
+  } finally { console.error = originalError; }
+  expect(lines).toHaveLength(1);
+  const diagnostic = JSON.parse(lines[0]!);
+  expect({ level: diagnostic.level, event: diagnostic.event, projectId: diagnostic.projectId, category: diagnostic.category }).toEqual({
+    level: "warn", event: "inbox.submission_rejected", projectId: "first-app", category: "invalid_submission",
+  });
+  expect(lines[0]).not.toContain(activeSecret); expect(lines[0]).not.toContain(attackerMarker); expect(lines[0]).not.toContain("invalid-outer");
+  const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
+  expect(db.query("SELECT count(*) AS count FROM reports").get()).toEqual({ count: 0 }); db.close();
+});
+
+test("deduplicates transport IDs while accepting distinct messages with identical content", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-transport-duplicates-")); roots.push(root);
+  const path = join(root, "slopline.yaml"); const activeSecret = "01".repeat(32);
+  await writeFile(path, yaml(`  - id: first-app
+    intakeSecrets: ["${activeSecret}"]
+    source:
+      owner: example
+      name: first
+      installationId: 11
+`));
+  const runtime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+  const submission = { schema: "slopline.submission.v1", intakeSecret: activeSecret,
+    report: { schema: "slopline.report.v1", summary: "Same words", description: "Same content is not identity." } } as const;
+  const original = runtime.acceptVerifiedMessage(verifiedMessage(submission, "outer-1", "inner-1"));
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission, "outer-1", "inner-2"))).toEqual({
+    status: "duplicate", reason: "transport", projectId: "first-app",
+  });
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission, "outer-2", "inner-1"))).toEqual({
+    status: "duplicate", reason: "transport", projectId: "first-app",
+  });
+  const distinct = runtime.acceptVerifiedMessage(verifiedMessage(submission, "outer-3", "inner-3"));
+  expect(original.status).toBe("accepted"); expect(distinct.status).toBe("accepted");
+  if (original.status === "accepted" && distinct.status === "accepted") expect(distinct.reportId).not.toBe(original.reportId);
+  runtime.close();
+  const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
+  expect(db.query("SELECT count(*) AS count FROM reports").get()).toEqual({ count: 2 }); db.close();
+});
+
+test("applies sender and global rate limits across all Projects", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-global-limits-")); roots.push(root);
+  const path = join(root, "slopline.yaml"); const firstSecret = "01".repeat(32); const secondSecret = "02".repeat(32);
+  await writeFile(path, yaml(`  - id: first-app
+    intakeSecrets: ["${firstSecret}"]
+    source:
+      owner: example
+      name: first
+      installationId: 11
+  - id: second-app
+    intakeSecrets: ["${secondSecret}"]
+    source:
+      owner: example
+      name: second
+      installationId: 12
+`).replace("senderPerHour: 100", "senderPerHour: 1").replace("globalPerHour: 1000", "globalPerHour: 2"));
+  const runtime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+  const submission = (intakeSecret: string) => ({ schema: "slopline.submission.v1", intakeSecret,
+    report: { schema: "slopline.report.v1", summary: "Rate limited", description: "A valid report." } });
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission(firstSecret), "outer-1", "inner-1", "a".repeat(64))).status).toBe("accepted");
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission(firstSecret), "outer-1", "inner-1", "a".repeat(64)))).toEqual({
+    status: "duplicate", reason: "transport", projectId: "first-app",
+  });
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission(secondSecret), "outer-2", "inner-2", "a".repeat(64)))).toEqual({
+    status: "rejected", reason: "rate_limit", projectId: "second-app",
+  });
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission(secondSecret), "outer-3", "inner-3", "b".repeat(64))).status).toBe("accepted");
+  expect(runtime.acceptVerifiedMessage(verifiedMessage(submission(firstSecret), "outer-4", "inner-4", "c".repeat(64)))).toEqual({
+    status: "rejected", reason: "rate_limit", projectId: "first-app",
+  });
+  runtime.close();
+  const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
+  expect(db.query("SELECT count(*) AS count FROM reports").get()).toEqual({ count: 2 }); db.close();
+});
+
+test("processes the global Project FIFO without exposing Intake Secrets downstream", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-runtime-fifo-")); roots.push(root);
+  const home = join(root, "home"); const source = join(root, "source"); await mkdir(home); await mkdir(source);
+  await git(["init", "--initial-branch=main"], source); await writeFile(join(source, "README.md"), "# fixture\n"); await git(["add", "README.md"], source);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], source);
+  await writeFile(join(home, ".gitconfig"), `[protocol "file"]\n\tallow = always\n[url "file://${source}"]\n\tinsteadOf = https://github.com/example/first.git\n`);
+
+  const path = join(root, "slopline.yaml"); const firstSecret = "01".repeat(32); const secondSecret = "02".repeat(32);
+  await writeFile(path, yaml(`  - id: first-app
+    intakeSecrets: ["${firstSecret}"]
+    source:
+      owner: example
+      name: first
+      installationId: 11
+      branch: main
+  - id: second-app
+    intakeSecrets: ["${secondSecret}"]
+    source:
+      owner: example
+      name: second
+      installationId: 12
+      branch: main
+`));
+  const investigationInputs: string[] = []; const worktreeReports: string[] = [];
+  const investigator: Investigator = { investigate: async (input) => {
+    investigationInputs.push(JSON.stringify(input)); worktreeReports.push(await readFile(input.workspace.reportPath, "utf8"));
+    return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
+      analysis: "The report needs developer verification.", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.4 };
+  } };
+  const github = new FakeGitHub(); const originalHome = process.env.HOME; process.env.HOME = home; let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+  try {
+    runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test" });
+    const submission = (intakeSecret: string, summary: string) => ({ schema: "slopline.submission.v1", intakeSecret,
+      report: { schema: "slopline.report.v1", summary, description: `${summary} details` } });
+    const accepted = [
+      runtime.acceptVerifiedMessage(verifiedMessage(submission(firstSecret, "first"), "fifo-1")),
+      runtime.acceptVerifiedMessage(verifiedMessage(submission(secondSecret, "second"), "fifo-2")),
+      runtime.acceptVerifiedMessage(verifiedMessage(submission(firstSecret, "third"), "fifo-3")),
+    ];
+    const reportIds = accepted.map((result) => result.status === "accepted" ? result.reportId : null);
+    const outcomes = [await runtime.processNextReport(), await runtime.processNextReport(), await runtime.processNextReport()];
+    expect(outcomes.map((outcome) => "reportId" in outcome ? outcome.reportId : null)).toEqual(reportIds);
+    expect(worktreeReports.map((content) => JSON.parse(content).summary)).toEqual(["first", "second", "third"]);
+  } finally {
+    runtime?.close(); if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  }
+  const downstream = [...investigationInputs, ...worktreeReports, ...github.gateway.createdBodies].join("\n");
+  expect(downstream).not.toContain(firstSecret); expect(downstream).not.toContain(secondSecret);
+  expect(github.gateway.createdBodies).toHaveLength(3);
+});
 
 test("boots every Project before exposing the deep runtime interface", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-runtime-")); roots.push(root);

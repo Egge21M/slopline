@@ -37,11 +37,14 @@ export class NostrTransport {
     try {
       const message = this.unwrap(outer);
       const result = this.inbox.accept(message);
+      if (result.status === "dropped" || result.status === "rejected") return;
       this.store.updateCursor(relay, Math.min(outer.created_at, Math.floor(Date.now() / 1_000)));
-      this.logger.log("info", "nostr.report_received", { relay, status: result.status, reportId: result.reportId, reason: result.reason });
+      this.logger.log("info", "nostr.submission_received", {
+        relay, status: result.status, projectId: result.projectId,
+        reportId: result.status === "accepted" ? result.reportId : undefined,
+        reason: result.status === "duplicate" ? result.reason : undefined,
+      });
     } catch (error) {
-      const reason = error instanceof Error ? error.message : String(error);
-      this.store.rejectEnvelope(outer.id, outer.pubkey, outer.created_at, JSON.stringify(outer), reason);
       this.store.updateCursor(relay, Math.min(outer.created_at, Math.floor(Date.now() / 1_000)));
       this.logger.error("nostr.event_rejected", error, { relay, outerId: outer.id });
     }
@@ -62,5 +65,5 @@ export function unwrapNip17(outer: Event, identity: { secret: Uint8Array; public
   const rumor = JSON.parse(nip44.decrypt(seal.content, nip44.getConversationKey(identity.secret, seal.pubkey))) as Event;
   if (rumor.kind !== kinds.PrivateDirectMessage || rumor.pubkey !== seal.pubkey || getEventHash(rumor) !== rumor.id) throw new SloplineError("Seal and rumor authors do not match", "validation");
   if (!rumor.tags.some((tag) => tag[0] === "p" && tag[1] === identity.publicKey)) throw new SloplineError("Rumor is not addressed to this identity", "validation");
-  return { outerId: outer.id, innerId: rumor.id, sender: rumor.pubkey, createdAt: rumor.created_at, content: rumor.content, rawOuter: JSON.stringify(outer) };
+  return { outerId: outer.id, innerId: rumor.id, sender: rumor.pubkey, createdAt: rumor.created_at, content: rumor.content };
 }
