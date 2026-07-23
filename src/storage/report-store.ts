@@ -3,6 +3,7 @@ import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import type { BugReportV1 } from "../inbox/report-schema.ts";
 import type { InvestigationResult } from "../investigation/result-schema.ts";
+import { SloplineError } from "../shared/errors.ts";
 import type { Clock } from "../shared/time.ts";
 
 export type ReportState = "received" | "investigating" | "issue_created" | "suppressed" | "failed";
@@ -34,7 +35,21 @@ CREATE TABLE IF NOT EXISTS attempts(
 CREATE TABLE IF NOT EXISTS publications(
   report_id TEXT PRIMARY KEY REFERENCES reports(id), issue_number INTEGER NOT NULL, issue_url TEXT NOT NULL,
   marker TEXT UNIQUE NOT NULL, published_at TEXT NOT NULL
+);`, `
+CREATE TABLE project_bindings(
+  project_id TEXT PRIMARY KEY,
+  source_owner TEXT NOT NULL,
+  source_name TEXT NOT NULL,
+  issue_owner TEXT NOT NULL,
+  issue_name TEXT NOT NULL,
+  created_at TEXT NOT NULL
 );`];
+
+export interface ProjectBinding {
+  id: string;
+  source: { owner: string; name: string };
+  issues: { owner: string; name: string };
+}
 
 export class ReportStore {
   readonly db: Database;
@@ -46,10 +61,37 @@ export class ReportStore {
   }
   close(): void { this.db.close(); }
   private migrate(): void {
+    this.db.exec("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)");
+    for (const [index, migration] of migrations.entries()) {
+      const version = index + 1;
+      if (this.db.query("SELECT 1 FROM schema_migrations WHERE version=?").get(version)) continue;
+      this.db.transaction(() => {
+        this.db.exec(migration);
+        this.db.query("INSERT INTO schema_migrations(version, applied_at) VALUES(?, ?)").run(version, this.clock.now().toISOString());
+      })();
+    }
+  }
+
+  bindProjects(projects: ProjectBinding[]): void {
     this.db.transaction(() => {
-      this.db.exec(migrations[0]!);
-      this.db.query("INSERT OR IGNORE INTO schema_migrations(version, applied_at) VALUES(1, ?)").run(this.clock.now().toISOString());
+      for (const project of projects) {
+        const existing = this.db.query(`SELECT source_owner,source_name,issue_owner,issue_name FROM project_bindings WHERE project_id=?`).get(project.id) as {
+          source_owner: string; source_name: string; issue_owner: string; issue_name: string;
+        } | null;
+        if (existing) {
+          this.assertRepositoryBinding(project.id, "Source", existing.source_owner, existing.source_name, project.source);
+          this.assertRepositoryBinding(project.id, "Issue", existing.issue_owner, existing.issue_name, project.issues);
+          continue;
+        }
+        this.db.query(`INSERT INTO project_bindings(project_id,source_owner,source_name,issue_owner,issue_name,created_at) VALUES(?,?,?,?,?,?)`).run(
+          project.id, project.source.owner, project.source.name, project.issues.owner, project.issues.name, this.clock.now().toISOString());
+      }
     })();
+  }
+
+  private assertRepositoryBinding(projectId: string, role: "Source" | "Issue", owner: string, name: string, configured: { owner: string; name: string }): void {
+    if (owner === configured.owner && name === configured.name) return;
+    throw new SloplineError(`Project ${projectId} ${role} Repository binding changed from ${owner}/${name} to ${configured.owner}/${configured.name}`, "configuration");
   }
 
   accept(message: VerifiedNip17Message, report: BugReportV1 | null, reason?: string): AcceptanceResult {

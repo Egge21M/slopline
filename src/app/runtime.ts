@@ -1,8 +1,9 @@
 import { readFile } from "node:fs/promises";
+import { join } from "node:path";
 import { loadConfig, type SloplineConfig } from "./config.ts";
-import { GitHubAppGateway } from "../github/github-gateway.ts";
+import { GitHubAppRuntime, type GitHubRuntime } from "../github/github-gateway.ts";
 import { ReportInbox } from "../inbox/report-inbox.ts";
-import { PiInvestigator } from "../investigation/pi-investigator.ts";
+import { PiInvestigator, type Investigator } from "../investigation/pi-investigator.ts";
 import { Logger } from "../logging/logger.ts";
 import { identityFromSecret } from "../nostr/identity.ts";
 import { NostrTransport } from "../nostr/transport.ts";
@@ -11,40 +12,73 @@ import { ExponentialBackoff, systemClock } from "../shared/time.ts";
 import { ReportStore } from "../storage/report-store.ts";
 import { TriagePipeline } from "../triage/pipeline.ts";
 
-export async function createRuntime(config: SloplineConfig = loadConfig()) {
+export interface ResolvedProject {
+  id: string;
+  intakeSecrets: string[];
+  source: SloplineConfig["projects"][number]["source"] & { branch: string };
+  issues: SloplineConfig["projects"][number]["source"];
+}
+export interface RuntimeDependencies { github?: GitHubRuntime; investigator?: Investigator; piVersion?: string }
+
+export async function createRuntime(providedConfig?: SloplineConfig, dependencies: RuntimeDependencies = {}) {
+  const config = providedConfig ?? await loadConfig();
   const logger = new Logger(config.logLevel); const identity = identityFromSecret(config.nostrSecret);
-  const store = new ReportStore(config.databasePath, systemClock); const github = new GitHubAppGateway(config.github);
+  const store = new ReportStore(config.databasePath, systemClock);
+  const githubRuntime = dependencies.github ?? new GitHubAppRuntime(config.github);
   let nostr: NostrTransport | undefined;
   try {
-    await github.validateAccess();
+    const projects: ResolvedProject[] = [];
+    for (const project of config.projects) {
+      const issues = project.issues ?? project.source;
+      const unified = !project.issues;
+      const sourceValidation = await githubRuntime.validateRepository(project.source, unified ? { contents: "read", issues: "write" } : { contents: "read" });
+      if (!unified) await githubRuntime.validateRepository(issues, { issues: "write" });
+      projects.push({
+        id: project.id,
+        intakeSecrets: [...project.intakeSecrets],
+        source: { ...project.source, branch: project.source.branch ?? sourceValidation.defaultBranch },
+        issues: { ...issues },
+      });
+    }
+    store.bindProjects(projects);
+    const project = projects[0]!;
+    const sourceGithub = githubRuntime.forRepository(project.source);
+    const github = githubRuntime.forRepository(project.issues);
     const inbox = new ReportInbox(store, config.reports); nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
-    const workspaces = new GitRepositoryWorkspace(config.investigationRoot, github, config.github, config.preparationCommands);
-    const investigator = new PiInvestigator(config, github, logger);
-    const packageJson = JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8"));
+    const workspaces = new GitRepositoryWorkspace(join(config.investigationRoot, project.id), sourceGithub, project.source, config.preparationCommands);
+    const investigator = dependencies.investigator ?? new PiInvestigator(config, github, logger);
+    const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;
     const pipeline = new TriagePipeline(store, workspaces, investigator, github, config,
-      new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, packageJson.version);
-    return { config, publicKey: identity.publicKey, logger, store, nostr, pipeline };
+      new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, piVersion);
+    let closed = false;
+    return {
+      config, projects, publicKey: identity.publicKey, logger,
+      acceptVerifiedMessage: (message: Parameters<ReportInbox["accept"]>[0]) => inbox.accept(message),
+      processNextReport: () => pipeline.processNext(),
+      publishRelayList: (signal: AbortSignal) => nostr!.publishRelayList(signal),
+      runIntake: (signal: AbortSignal) => nostr!.run(signal),
+      close: () => { if (closed) return; closed = true; nostr?.close(); store.close(); },
+    };
   } catch (error) { nostr?.close(); store.close(); throw error; }
 }
 
-export async function runWorker(config: SloplineConfig = loadConfig()): Promise<void> {
-  const runtime = await createRuntime(config); const controller = new AbortController();
+export async function runWorker(providedConfig?: SloplineConfig): Promise<void> {
+  const runtime = await createRuntime(providedConfig); const config = runtime.config; const controller = new AbortController();
   const shutdown = () => controller.abort(); process.once("SIGINT", shutdown); process.once("SIGTERM", shutdown);
   try {
-    await runtime.nostr.publishRelayList(controller.signal);
-    const intake = runtime.nostr.run(controller.signal);
+    await runtime.publishRelayList(controller.signal);
+    const intake = runtime.runIntake(controller.signal);
     runtime.logger.log("info", "worker.started", {
       publicKey: runtime.publicKey,
       relays: config.relays.length,
-      owner: config.github.owner,
-      repository: config.github.repo,
+      projects: config.projects.length,
       provider: config.pi.provider,
       model: config.pi.model,
     });
     while (!controller.signal.aborted) {
-      const outcome = await runtime.pipeline.processNext();
+      const outcome = await runtime.processNextReport();
       if (outcome.status === "idle") await Bun.sleep(config.queue.pollMs);
     }
     await intake;
-  } finally { runtime.nostr.close(); runtime.store.close(); process.off("SIGINT", shutdown); process.off("SIGTERM", shutdown); runtime.logger.log("info", "worker.stopped"); }
+  } finally { runtime.close(); process.off("SIGINT", shutdown); process.off("SIGTERM", shutdown); runtime.logger.log("info", "worker.stopped"); }
 }

@@ -19,8 +19,6 @@ COPY --chown=node:node src ./src
 
 RUN mkdir -p /var/lib/slopline && chown node:node /var/lib/slopline
 
-ENV SLOPLINE_DATABASE_PATH=/var/lib/slopline/slopline.sqlite
-
 USER node
 
 ENTRYPOINT ["bun", "run", "index.ts"]

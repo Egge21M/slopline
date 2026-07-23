@@ -1,5 +1,6 @@
 node_modules/
 .env
+/slopline.yaml
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal

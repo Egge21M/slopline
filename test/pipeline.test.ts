@@ -14,10 +14,16 @@ import { TriagePipeline } from "../src/triage/pipeline.ts";
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 const config: SloplineConfig = {
+  schema: "slopline.config.v1",
+  inbox: { privateKey: "00".repeat(32), relays: ["wss://relay.example"] },
+  storage: { databasePath: "", investigationRoot: "" },
   databasePath: "", investigationRoot: "", nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
-  github: { appId: 1, installationId: 2, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
-  pi: { provider: "fake", model: "fake", thinking: "high", fastMode: false, executable: "pi", timeoutMs: 1_000, credentialEnv: [] },
+  github: { appId: 1, privateKey: "fake" },
+  pi: { provider: "fake", model: "fake", reasoning: "high", fastMode: false, executable: "pi", timeoutMs: 1_000, credentials: {} },
   queue: { leaseMs: 60_000, pollMs: 10, maxAttempts: 3, backoffBaseMs: 10, backoffMaxMs: 100 },
+  rateLimits: { maxReportBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 },
+  logging: { level: "error" },
+  projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 2, branch: "main" } }],
   reports: { maxBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 }, shell: { timeoutMs: 1_000, maxOutputBytes: 10_000 }, preparationCommands: [], logLevel: "error",
 };
 

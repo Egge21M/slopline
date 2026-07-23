@@ -1,0 +1,59 @@
+# Copy this file outside the repository, replace every placeholder, and mount it
+# as one sensitive deployment secret. Never commit the populated file.
+schema: slopline.config.v1
+inbox:
+  privateKey: "0000000000000000000000000000000000000000000000000000000000000000"
+  relays:
+    - wss://relay.example
+github:
+  appId: 1
+  privateKey: |-
+    -----BEGIN RSA PRIVATE KEY-----
+    replace-with-the-github-app-private-key
+    -----END RSA PRIVATE KEY-----
+pi:
+  provider: openai
+  model: replace-with-model
+  reasoning: high
+  fastMode: false
+  executable: /app/node_modules/.bin/pi
+  timeoutMs: 1800000
+  credentials:
+    OPENAI_API_KEY: replace-with-provider-credential
+queue:
+  leaseMs: 1800000
+  pollMs: 2000
+  maxAttempts: 5
+  backoffBaseMs: 30000
+  backoffMaxMs: 21600000
+rateLimits:
+  maxReportBytes: 8388608
+  senderPerHour: 100
+  globalPerHour: 1000
+storage:
+  databasePath: /var/lib/slopline/slopline.sqlite
+  investigationRoot: /var/lib/slopline/investigations
+logging:
+  level: info
+projects:
+  - id: example-app
+    intakeSecrets:
+      - "1111111111111111111111111111111111111111111111111111111111111111"
+    source:
+      owner: example
+      name: public-source
+      installationId: 1001
+      # branch may be omitted to resolve GitHub's default branch at startup.
+    issues:
+      owner: example
+      name: private-issues
+      installationId: 1002
+  - id: unified-app
+    intakeSecrets:
+      - "2222222222222222222222222222222222222222222222222222222222222222"
+    source:
+      owner: example
+      name: unified-app
+      installationId: 1003
+      branch: main
+    # Omitting issues makes this a Unified Project.

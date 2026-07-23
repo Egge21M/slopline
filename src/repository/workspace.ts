@@ -2,7 +2,7 @@ import { chmod, copyFile, lstat, mkdir, realpath, rm, stat, writeFile } from "no
 import { isAbsolute, join, relative, resolve } from "node:path";
 import type { BugReportV1 } from "../inbox/report-schema.ts";
 import type { GitHubGateway } from "../github/github-gateway.ts";
-import type { SloplineConfig } from "../app/config.ts";
+import type { RepositoryConfig } from "../app/config.ts";
 import { SloplineError } from "../shared/errors.ts";
 
 export interface PreparedWorkspace { path: string; commit: string; reportPath: string; reportId: string; attempt: number }
@@ -17,14 +17,14 @@ async function run(argv: string[], cwd?: string, env?: Record<string, string>): 
 
 export class GitRepositoryWorkspace implements RepositoryWorkspace {
   private readonly mirror: string; private readonly attemptsRoot: string;
-  constructor(private readonly root: string, private readonly github: GitHubGateway, private readonly config: SloplineConfig["github"], private readonly preparationCommands: string[]) {
+  constructor(private readonly root: string, private readonly github: GitHubGateway, private readonly config: RepositoryConfig & { branch: string }, private readonly preparationCommands: string[]) {
     this.mirror = join(root, "mirror.git"); this.attemptsRoot = join(root, "attempts");
   }
   async prepare(reportId: string, attempt: number, report: BugReportV1): Promise<PreparedWorkspace> {
     await mkdir(this.root, { recursive: true }); await mkdir(this.attemptsRoot, { recursive: true });
     const token = await this.github.installationToken();
     const authHeader = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
-    const remote = `https://github.com/${this.config.owner}/${this.config.repo}.git`;
+    const remote = `https://github.com/${this.config.owner}/${this.config.name}.git`;
     let exists = true;
     try { await stat(join(this.mirror, "HEAD")); } catch (error: any) { if (error?.code === "ENOENT") exists = false; else throw error; }
     if (exists) await run(["git", "-C", this.mirror, "-c", `http.https://github.com/.extraheader=${authHeader}`, "fetch", "--prune", "origin", `+refs/heads/${this.config.branch}:refs/heads/${this.config.branch}`]);
