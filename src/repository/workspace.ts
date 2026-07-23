@@ -6,7 +6,26 @@ import type { RepositoryConfig } from "../app/config.ts";
 import { SloplineError } from "../shared/errors.ts";
 
 export interface PreparedWorkspace { path: string; commit: string; reportPath: string; reportId: string; attempt: number }
-export interface RepositoryWorkspace { prepare(reportId: string, attempt: number, report: BugReportV1): Promise<PreparedWorkspace>; retainEvidence(workspace: PreparedWorkspace, paths: string[]): Promise<string[]>; dispose(workspace: PreparedWorkspace): Promise<void> }
+export interface RepositoryWorkspace {
+  withPreparedWorkspace<T>(reportId: string, attempt: number, report: BugReportV1, onCommitSelected: (commit: string) => void | Promise<void>,
+    operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T>;
+  retainEvidence(workspace: PreparedWorkspace, paths: string[]): Promise<string[]>;
+}
+export interface ProjectWorkspace {
+  projectId: string;
+  source: Pick<RepositoryConfig, "owner" | "name">;
+  workspace: RepositoryWorkspace;
+}
+
+export class ProjectWorkspaceCatalog {
+  private readonly byProject: Map<string, ProjectWorkspace>;
+  constructor(workspaces: ProjectWorkspace[]) { this.byProject = new Map(workspaces.map((entry) => [entry.projectId, entry])); }
+  forProject(projectId: string): ProjectWorkspace {
+    const workspace = this.byProject.get(projectId);
+    if (!workspace) throw new SloplineError(`No Source Repository workspace configured for Project ${projectId}`, "terminal");
+    return workspace;
+  }
+}
 
 async function run(argv: string[], cwd?: string, env?: Record<string, string>): Promise<string> {
   const proc = Bun.spawn(argv, { cwd, env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "/tmp", ...env }, stdout: "pipe", stderr: "pipe" });
@@ -20,7 +39,8 @@ export class GitRepositoryWorkspace implements RepositoryWorkspace {
   constructor(private readonly root: string, private readonly github: GitHubGateway, private readonly config: RepositoryConfig & { branch: string }, private readonly preparationCommands: string[]) {
     this.mirror = join(root, "mirror.git"); this.attemptsRoot = join(root, "attempts");
   }
-  async prepare(reportId: string, attempt: number, report: BugReportV1): Promise<PreparedWorkspace> {
+  async withPreparedWorkspace<T>(reportId: string, attempt: number, report: BugReportV1, onCommitSelected: (commit: string) => void | Promise<void>,
+    operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
     await mkdir(this.root, { recursive: true }); await mkdir(this.attemptsRoot, { recursive: true });
     const token = await this.github.installationToken();
     const authHeader = `AUTHORIZATION: basic ${Buffer.from(`x-access-token:${token}`).toString("base64")}`;
@@ -34,15 +54,20 @@ export class GitRepositoryWorkspace implements RepositoryWorkspace {
       catch (error) { await rm(this.mirror, { recursive: true, force: true }); throw error; }
     }
     const commit = await run(["git", "-C", this.mirror, "rev-parse", `refs/heads/${this.config.branch}`]);
+    await onCommitSelected(commit);
     const path = resolve(this.attemptsRoot, reportId, String(attempt)); await rm(path, { recursive: true, force: true }); await mkdir(join(path, ".."), { recursive: true });
-    await run(["git", "-C", this.mirror, "worktree", "prune"]); await run(["git", "-C", this.mirror, "worktree", "add", "--detach", path, commit]);
-    const inputDir = join(path, ".slopline"); await mkdir(inputDir, { recursive: true }); const reportPath = join(inputDir, "report.json");
-    await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 }); await chmod(reportPath, 0o600);
-    for (const command of this.preparationCommands) await run(["bash", "-lc", command], path);
-    return { path, commit, reportPath, reportId, attempt };
+    const reportPath = join(path, ".slopline", "report.json"); const prepared = { path, commit, reportPath, reportId, attempt };
+    try {
+      await run(["git", "-C", this.mirror, "worktree", "prune"]); await run(["git", "-C", this.mirror, "worktree", "add", "--detach", path, commit]);
+      await mkdir(join(path, ".slopline"), { recursive: true });
+      await writeFile(reportPath, `${JSON.stringify(report, null, 2)}\n`, { mode: 0o600 }); await chmod(reportPath, 0o600);
+      for (const command of this.preparationCommands) await run(["bash", "-lc", command], path);
+      return await operation(prepared);
+    } finally { await this.dispose(prepared); }
   }
-  async dispose(workspace: PreparedWorkspace): Promise<void> {
+  private async dispose(workspace: PreparedWorkspace): Promise<void> {
     await run(["git", "-C", this.mirror, "worktree", "remove", "--force", workspace.path]).catch(() => rm(workspace.path, { recursive: true, force: true }));
+    await run(["git", "-C", this.mirror, "worktree", "prune"]).catch(() => {});
   }
   async retainEvidence(workspace: PreparedWorkspace, paths: string[]): Promise<string[]> {
     const destinationRoot = join(this.root, "evidence", workspace.reportId, String(workspace.attempt)); const retained: string[] = []; let total = 0;

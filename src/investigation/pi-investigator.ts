@@ -8,13 +8,14 @@ import { SloplineError } from "../shared/errors.ts";
 import type { InvestigationResult } from "./result-schema.ts";
 import { InvestigationBridge } from "./bridge.ts";
 
-export interface InvestigationInput { reportId: string; workspace: PreparedWorkspace }
+export interface InvestigationInput { projectId: string; sourceRepository: string; reportId: string; workspace: PreparedWorkspace }
 export interface Investigator { investigate(input: InvestigationInput): Promise<InvestigationResult> }
 
 export class PiInvestigator implements Investigator {
   constructor(private readonly config: SloplineConfig, private readonly github: GitHubGateway, private readonly logger: Logger) {}
   async investigate(input: InvestigationInput): Promise<InvestigationResult> {
-    const started = Date.now(); const context = { reportId: input.reportId, attempt: input.workspace.attempt };
+    const started = Date.now(); const context = { projectId: input.projectId, sourceRepository: input.sourceRepository,
+      reportId: input.reportId, attempt: input.workspace.attempt, commit: input.workspace.commit };
     const runtime = join(this.config.investigationRoot, "runtime", `${input.reportId}-${input.workspace.attempt}`);
     await rm(runtime, { recursive: true, force: true }); await mkdir(runtime, { recursive: true, mode: 0o700 });
     const socketRuntime = await mkdtemp("/tmp/slopline-");
@@ -50,8 +51,8 @@ export class PiInvestigator implements Investigator {
       ]);
       if (completion.settled) { proc.stdin.end(); proc.kill(); await proc.exited; }
       const stderr = await stderrPromise;
-      if (stderr) this.logger.log("debug", "pi.stderr", { ...context, stderrBytes: Buffer.byteLength(stderr), stderr: stderr.slice(-8_000) });
-      if (!completion.settled) throw new SloplineError(`Pi exited ${completion.code}: ${stderr}`, "retryable");
+      if (stderr) this.logger.log("debug", "pi.stderr", { ...context, stderrBytes: Buffer.byteLength(stderr) });
+      if (!completion.settled) throw new SloplineError(`Pi exited ${completion.code}`, "retryable");
       if (!bridge.result) {
         this.logger.log("debug", "pi.missing_submission", { ...context, durationMs: Date.now() - started });
         throw new SloplineError("Pi completed without submitting an investigation", "retryable");

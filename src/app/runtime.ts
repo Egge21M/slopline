@@ -7,7 +7,7 @@ import { PiInvestigator, type Investigator } from "../investigation/pi-investiga
 import { Logger } from "../logging/logger.ts";
 import { identityFromSecret } from "../nostr/identity.ts";
 import { NostrTransport } from "../nostr/transport.ts";
-import { GitRepositoryWorkspace } from "../repository/workspace.ts";
+import { GitRepositoryWorkspace, ProjectWorkspaceCatalog } from "../repository/workspace.ts";
 import { ExponentialBackoff, systemClock } from "../shared/time.ts";
 import { ReportStore } from "../storage/report-store.ts";
 import { TriagePipeline } from "../triage/pipeline.ts";
@@ -42,19 +42,31 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
     }
     store.bindProjects(projects);
     const project = projects[0]!;
-    const sourceGithub = githubRuntime.forRepository(project.source);
     const github = githubRuntime.forRepository(project.issues);
     const inbox = new ReportInbox(store, config.reports, projects, logger); nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
-    const workspaces = new GitRepositoryWorkspace(join(config.investigationRoot, project.id), sourceGithub, project.source, config.preparationCommands);
+    const workspaces = new ProjectWorkspaceCatalog(projects.map((configuredProject) => ({
+      projectId: configuredProject.id,
+      source: configuredProject.source,
+      workspace: new GitRepositoryWorkspace(join(config.investigationRoot, configuredProject.id), githubRuntime.forRepository(configuredProject.source),
+        configuredProject.source, config.preparationCommands),
+    })));
     const investigator = dependencies.investigator ?? new PiInvestigator(config, github, logger);
     const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;
     const pipeline = new TriagePipeline(store, workspaces, investigator, github, config,
       new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, piVersion);
+    let processingTail = Promise.resolve();
+    const processNextReport = async () => {
+      const predecessor = processingTail; let release!: () => void;
+      processingTail = new Promise<void>((resolve) => { release = resolve; });
+      await predecessor;
+      try { return await pipeline.processNext(); }
+      finally { release(); }
+    };
     let closed = false;
     return {
       config, projects, publicKey: identity.publicKey, logger,
       acceptVerifiedMessage: (message: Parameters<ReportInbox["accept"]>[0]) => inbox.accept(message),
-      processNextReport: () => pipeline.processNext(),
+      processNextReport,
       publishRelayList: (signal: AbortSignal) => nostr!.publishRelayList(signal),
       runIntake: (signal: AbortSignal) => nostr!.run(signal),
       close: () => { if (closed) return; closed = true; nostr?.close(); store.close(); },

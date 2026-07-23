@@ -6,8 +6,9 @@ import type { SloplineConfig } from "../src/app/config.ts";
 import type { GitHubGateway, IssueDetail, IssueSummary, PublishedIssue } from "../src/github/github-gateway.ts";
 import type { Investigator } from "../src/investigation/pi-investigator.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
+import type { BugReportV1 } from "../src/inbox/report-schema.ts";
 import { Logger, type LogFields, type LogLevel } from "../src/logging/logger.ts";
-import type { PreparedWorkspace, RepositoryWorkspace } from "../src/repository/workspace.ts";
+import { ProjectWorkspaceCatalog, type PreparedWorkspace, type RepositoryWorkspace } from "../src/repository/workspace.ts";
 import { ReportStore } from "../src/storage/report-store.ts";
 import { TriagePipeline } from "../src/triage/pipeline.ts";
 
@@ -29,9 +30,23 @@ const config: SloplineConfig = {
 
 class FakeWorkspace implements RepositoryWorkspace {
   disposed = false;
-  async prepare(reportId: string, attempt: number): Promise<PreparedWorkspace> { return { path: "/tmp/fake", reportPath: "/tmp/fake/report.json", commit: "abc123", reportId, attempt }; }
+  async withPreparedWorkspace<T>(reportId: string, attempt: number, _report: BugReportV1, onCommitSelected: (commit: string) => void | Promise<void>,
+    operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
+    const workspace = { path: "/tmp/fake", reportPath: "/tmp/fake/report.json", commit: "abc123", reportId, attempt };
+    await onCommitSelected(workspace.commit);
+    try { return await operation(workspace); }
+    finally { this.disposed = true; }
+  }
   async retainEvidence(_workspace: PreparedWorkspace, paths: string[]): Promise<string[]> { return paths; }
-  async dispose(): Promise<void> { this.disposed = true; }
+}
+class FailingSetupWorkspace extends FakeWorkspace {
+  override async withPreparedWorkspace<T>(_reportId: string, _attempt: number, _report: BugReportV1,
+    onCommitSelected: (commit: string) => void | Promise<void>, _operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
+    await onCommitSelected("selected-before-setup"); this.disposed = true; throw new Error("workspace setup failed");
+  }
+}
+function projectWorkspaces(workspace: RepositoryWorkspace): ProjectWorkspaceCatalog {
+  return new ProjectWorkspaceCatalog([{ projectId: "project", source: { owner: "owner", name: "repo" }, workspace }]);
 }
 class FakeGitHub implements GitHubGateway {
   created?: { title: string; body: string; labels: string[] }; existing: PublishedIssue | null = null;
@@ -55,7 +70,7 @@ test("pipeline creates one needs-verification issue and records the publication"
   if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
   const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.", analysis: "The code path is plausible but no reproducer was available.", evidence: [{ claim: "save.ts dereferences an optional value", source: "src/save.ts:10" }], suspectedLocations: ["src/save.ts:10"], missingInformation: ["Exact input"], confidence: 0.6 };
   const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub(); const logger = new CapturingLogger("debug");
-  const pipeline = new TriagePipeline(store, workspace, investigator, github, config, { delayMs: () => 10 }, clock, logger, "test");
+  const pipeline = new TriagePipeline(store, projectWorkspaces(workspace), investigator, github, config, { delayMs: () => 10 }, clock, logger, "test");
   expect((await pipeline.processNext()).status).toBe("issue_created"); expect(workspace.disposed).toBeTrue(); expect(github.created?.labels).toEqual(["needs-verification"]);
   expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId)?.issueNumber).toBe(42);
   expect(logger.records.map((record) => record.event)).toEqual(expect.arrayContaining(["triage.workspace_prepared", "triage.investigation_completed",
@@ -69,7 +84,23 @@ test("pipeline retries a transient investigator failure", async () => {
   const payload = { schema: "slopline.report.v1" as const, summary: "Broken", description: "Details" };
   const accepted = store.accept({ projectId: "project", report: payload, outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
   if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
-  const pipeline = new TriagePipeline(store, new FakeWorkspace(), { investigate: async () => { throw new Error("provider unavailable"); } }, new FakeGitHub(), config, { delayMs: () => 10 }, clock, new Logger("error"), "test");
+  const pipeline = new TriagePipeline(store, projectWorkspaces(new FakeWorkspace()), { investigate: async () => { throw new Error("provider unavailable"); } }, new FakeGitHub(), config, { delayMs: () => 10 }, clock, new Logger("error"), "test");
   expect((await pipeline.processNext()).status).toBe("retried"); const row = store.db.query("SELECT state,next_attempt_at FROM reports WHERE id=?").get(accepted.reportId) as { state: string; next_attempt_at: string };
   expect(row.state).toBe("received"); expect(row.next_attempt_at).toBe(new Date(now.getTime() + 10).toISOString()); store.close();
+});
+
+test("pipeline audits a selected commit when later workspace setup fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "slopline-setup-audit-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
+  const store = new ReportStore(join(dir, "db.sqlite"), clock); store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+  const accepted = store.accept({ projectId: "project", report: { schema: "slopline.report.v1", summary: "Broken", description: "Details" },
+    outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
+  const workspace = new FailingSetupWorkspace();
+  const pipeline = new TriagePipeline(store, projectWorkspaces(workspace), { investigate: async () => { throw new Error("must not investigate"); } },
+    new FakeGitHub(), config, { delayMs: () => 10 }, clock, new Logger("error"), "test");
+  expect((await pipeline.processNext()).status).toBe("retried"); expect(workspace.disposed).toBeTrue();
+  expect(store.db.query("SELECT project_id,source_owner,source_name,repository_commit,outcome FROM attempts WHERE report_id=?").get(accepted.reportId)).toEqual({
+    project_id: "project", source_owner: "owner", source_name: "repo", repository_commit: "selected-before-setup", outcome: "retry",
+  });
+  store.close();
 });
