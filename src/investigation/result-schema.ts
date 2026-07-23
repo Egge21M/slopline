@@ -13,7 +13,6 @@ export const InvestigationResultV1Schema = Type.Object({
   reproductionHypothesis: Type.Optional(Type.String({ maxLength: 100_000 })),
   missingInformation: Type.Array(Type.String({ maxLength: 20_000 }), { maxItems: 100 }), confidence: Type.Number({ minimum: 0, maximum: 1 }),
   duplicateIssueNumber: Type.Optional(Type.Integer({ minimum: 1 })), duplicateRationale: Type.Optional(Type.String({ maxLength: 100_000 })),
-  artifactPaths: Type.Optional(Type.Array(Type.String({ maxLength: 2_000 }), { maxItems: 100 })),
 }, { ...strict, $id: "InvestigationResultV1" });
 export type InvestigationResult = Static<typeof InvestigationResultV1Schema>;
 

@@ -7,9 +7,17 @@ import type { GitHubGateway } from "../src/github/github-gateway.ts";
 import { PiInvestigator, summarizePiRpcEvent } from "../src/investigation/pi-investigator.ts";
 import { Logger, type LogFields, type LogLevel } from "../src/logging/logger.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
+import { git } from "./support/git.ts";
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
+
+async function prepareWorkspace(workspace: string): Promise<string> {
+  await mkdir(workspace, { recursive: true }); await git(["init", "--initial-branch=main"], workspace);
+  await writeFile(join(workspace, "README.md"), "# fixture\n"); await git(["add", "README.md"], workspace);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], workspace);
+  return git(["rev-parse", "HEAD"], workspace);
+}
 
 class CapturingLogger extends Logger {
   records: Array<{ level: LogLevel; event: string; fields: LogFields }> = [];
@@ -17,7 +25,7 @@ class CapturingLogger extends Logger {
 }
 
 test("Pi adapter keeps its bridge socket short when the investigation path is long", async () => {
-  const root = await mkdtemp(join(tmpdir(), "slopline-pi-")); dirs.push(root); const workspace = join(root, "workspace"); await mkdir(join(workspace, ".slopline"), { recursive: true });
+  const root = await mkdtemp(join(tmpdir(), "slopline-pi-")); dirs.push(root); const workspace = join(root, "workspace"); const commit = await prepareWorkspace(workspace);
   const investigationRoot = join(root, "investigations-" + "x".repeat(140));
   const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "create", title: "Issue", summary: "Summary", analysis: "Analysis", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.7 };
   const executable = join(root, "fake-pi.mjs");
@@ -44,33 +52,31 @@ setTimeout(() => process.exit(2), 5000);
     rateLimits: { maxReportBytes: 1_000, senderPerHour: 10, globalPerHour: 10 },
     logging: { level: "error" },
     projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 1, branch: "main" } }],
-    reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, shell: { timeoutMs: 1_000, maxOutputBytes: 1_000 },
-    preparationCommands: [], logLevel: "error",
+    reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, logLevel: "error",
   };
   const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, github, logger);
   const received = await investigator.investigate({ projectId: "project", sourceRepository: "owner/source", reportId: "report",
-    workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
+    report: { schema: "slopline.report.v1", summary: "Broken", description: "Details" },
+    workspace: { path: workspace, commit, reportId: "report", attempt: 1 } });
   expect(received).toEqual(result); expect(await Bun.file(join(investigationRoot, "runtime", "report-1")).exists()).toBeFalse();
   expect(logger.records.map((record) => record.event)).toContain("pi.bridge_request");
   expect(logger.records.map((record) => record.event)).toContain("pi.bridge_completed");
   expect(logger.records.find((record) => record.event === "pi.rpc_event" && record.fields.rpcEvent === "agent_settled")).toBeDefined();
   const completed = logger.records.find((record) => record.event === "pi.completed");
   expect(completed?.fields.disposition).toBe("create");
-  expect(completed?.fields).toMatchObject({ projectId: "project", sourceRepository: "owner/source", reportId: "report", attempt: 1, commit: "abc" });
+  expect(completed?.fields).toMatchObject({ projectId: "project", sourceRepository: "owner/source", reportId: "report", attempt: 1, commit });
 });
 
 test("Pi adapter never exposes stderr contents through logs or retry errors", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-pi-stderr-")); dirs.push(root);
-  const workspace = join(root, "workspace"); await mkdir(join(workspace, ".slopline"), { recursive: true });
+  const workspace = join(root, "workspace"); const commit = await prepareWorkspace(workspace);
   const reportMarker = "private-report-marker"; const credentialMarker = "private-credential-marker";
-  await writeFile(join(workspace, ".slopline", "report.json"), JSON.stringify({ description: reportMarker }));
   const executable = join(root, "fake-pi.mjs");
   await writeFile(executable, `#!/usr/bin/env node
-import { readFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 process.stdin.once("data", () => {
   spawn(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"] }).unref();
-  console.error(readFileSync(".slopline/report.json", "utf8"));
+  console.error(${JSON.stringify(reportMarker)});
   console.error(process.env.FAKE_API_KEY);
   process.exit(7);
 });
@@ -87,14 +93,14 @@ process.stdin.once("data", () => {
     rateLimits: { maxReportBytes: 1_000, senderPerHour: 10, globalPerHour: 10 },
     logging: { level: "error" },
     projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 1, branch: "main" } }],
-    reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, shell: { timeoutMs: 1_000, maxOutputBytes: 1_000 },
-    preparationCommands: [], logLevel: "error",
+    reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, logLevel: "error",
   };
   const logger = new CapturingLogger("debug"); const investigator = new PiInvestigator(config, {} as GitHubGateway, logger);
   let failure: Error | undefined;
   try {
     await investigator.investigate({ projectId: "project", sourceRepository: "owner/source", reportId: "report",
-      workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
+      report: { schema: "slopline.report.v1", summary: "Broken", description: reportMarker },
+      workspace: { path: workspace, commit, reportId: "report", attempt: 1 } });
   } catch (error) { failure = error as Error; }
 
   expect(failure?.message).toBe("Pi exited 7");
@@ -109,14 +115,14 @@ test("Pi RPC debug summaries expose stop and tool status without transcript cont
     type: "message_end",
     message: {
       role: "assistant", stopReason: "stop", errorMessage: undefined,
-      content: [{ type: "text", text: "private report details" }, { type: "toolCall", id: "call-1", name: "shell", arguments: { command: "cat .slopline/report.json" } }],
+      content: [{ type: "text", text: "private report details" }, { type: "toolCall", id: "call-1", name: "read_source", arguments: { path: "private/path.ts" } }],
       usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, totalTokens: 125 },
     },
   };
   const summary = summarizePiRpcEvent(event)!;
   expect(summary).toEqual({ rpcEvent: "message_end", role: "assistant", stopReason: "stop", errorMessage: undefined,
-    toolNames: ["shell"], textCharacters: 22, thinkingCharacters: 0,
+    toolNames: ["read_source"], textCharacters: 22, thinkingCharacters: 0,
     usage: { input: 100, output: 20, cacheRead: 5, cacheWrite: 0, reasoning: undefined, totalTokens: 125 } });
   expect(JSON.stringify(summary)).not.toContain("private report details");
-  expect(JSON.stringify(summary)).not.toContain("cat .slopline/report.json");
+  expect(JSON.stringify(summary)).not.toContain("private/path.ts");
 });

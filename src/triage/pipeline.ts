@@ -34,19 +34,15 @@ export class TriagePipeline {
       const attempt = { reportId: report.id, attempt: report.attempt, projectId: report.projectId, source: project.source,
         provider: this.config.pi.provider, model: this.config.pi.model, piVersion: this.piVersion };
       this.store.recordAttemptContext(attempt);
-      return await project.workspace.withPreparedWorkspace(report.id, report.attempt, report.report, (commit) => {
+      return await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
         selectedCommit = commit; this.store.recordAttemptCommit(report.id, report.attempt, commit);
       }, async (workspace) => {
       this.logger.log("debug", "triage.workspace_prepared", correlated());
       const result = await this.investigator.investigate({ projectId: report.projectId,
-        sourceRepository: resolvedSourceRepository, reportId: report.id, workspace });
+        sourceRepository: resolvedSourceRepository, reportId: report.id, report: report.report, workspace });
       this.logger.log("debug", "triage.investigation_completed", correlated({ disposition: result.disposition,
         confidence: result.confidence, evidenceCount: result.evidence.length, suspectedLocationCount: result.suspectedLocations.length,
-        missingInformationCount: result.missingInformation.length, artifactCount: result.artifactPaths?.length ?? 0 }));
-      if (result.artifactPaths?.length) {
-        const retained = await project.workspace.retainEvidence(workspace, result.artifactPaths);
-        this.logger.log("debug", "triage.evidence_retained", correlated({ requestedCount: result.artifactPaths.length, retainedCount: retained.length }));
-      }
+        missingInformationCount: result.missingInformation.length }));
       if (result.disposition === "duplicate") {
         if (!result.duplicateIssueNumber || !(await this.github.getIssue(result.duplicateIssueNumber))) throw new SloplineError("Pi referenced a duplicate issue that does not exist", "terminal");
         this.store.completeSuppressed(report, result);

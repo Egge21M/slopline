@@ -123,7 +123,7 @@ export function renderIssue(report: BugReportV1, result: InvestigationResult, re
   const footer = `\n\n---\nInvestigated commit: \`${commit}\`  \nConfidence: ${Math.round(result.confidence * 100)}%\n\n<!-- ${marker} -->`;
   const limit = 64_000;
   const truncated = content.length + footer.length > limit;
-  const notice = "\n\n> The rendered issue was truncated. The complete report remains in Slopline's durable store and investigation artifact.";
+  const notice = "\n\n> The rendered issue was truncated. The complete Accepted Report remains in Slopline's durable store.";
   const body = truncated ? `${content.slice(0, limit - footer.length - notice.length)}${notice}${footer}` : `${content}${footer}`;
   return { title: result.title, body, labels: result.disposition === "needs-verification" ? ["needs-verification"] : [], marker };
 }

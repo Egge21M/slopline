@@ -1,16 +1,21 @@
 import { createServer, type Server, type Socket } from "node:net";
 import { rm } from "node:fs/promises";
 import type { GitHubGateway } from "../github/github-gateway.ts";
+import type { BugReportV1 } from "../inbox/report-schema.ts";
 import { Logger, type LogFields } from "../logging/logger.ts";
 import { asError } from "../shared/errors.ts";
 import { investigationValidationIssues, validateInvestigationResult, type InvestigationResult } from "./result-schema.ts";
+import type { SourceTools } from "./source-tools.ts";
+import { summarizeInvestigationToolArguments } from "./tool-summary.ts";
 
 type Request = { id: string; method: string; args: Record<string, unknown> };
 type Response = { id: string; result?: unknown; error?: string };
 
 export class InvestigationBridge {
-  private server?: Server; result?: InvestigationResult; private searches = 0; private reads = 0;
-  constructor(readonly socketPath: string, private readonly github: GitHubGateway, private readonly logger: Logger, private readonly context: LogFields) {}
+  private server?: Server; result?: InvestigationResult; private searches = 0; private reads = 0; private sourceCalls = 0; private reportReads = 0;
+  constructor(readonly socketPath: string, private readonly github: GitHubGateway, private readonly source: SourceTools,
+    private readonly report: { projectId: string; reportId: string; sourceRepository: string; commit: string; attempt: number; report: BugReportV1 },
+    private readonly logger: Logger, private readonly context: LogFields) {}
 
   async start(): Promise<void> {
     await rm(this.socketPath, { force: true });
@@ -48,6 +53,20 @@ export class InvestigationBridge {
     socket.end(`${JSON.stringify(response)}\n`);
   }
   private async dispatch(request: Request): Promise<unknown> {
+    if (request.method === "read_report") {
+      if (++this.reportReads > 10) throw new Error("Accepted Report read limit reached for this attempt");
+      return this.report;
+    }
+    if (["list_source", "search_source", "read_source"].includes(request.method) && ++this.sourceCalls > 200) {
+      throw new Error("Source tool call limit reached for this attempt");
+    }
+    if (request.method === "list_source") return this.source.list({ path: optionalString(request.args.path) });
+    if (request.method === "search_source") {
+      return this.source.search({ query: String(request.args.query ?? ""), path: optionalString(request.args.path) });
+    }
+    if (request.method === "read_source") {
+      return this.source.read({ path: String(request.args.path ?? ""), startLine: optionalNumber(request.args.startLine), endLine: optionalNumber(request.args.endLine) });
+    }
     if (request.method === "search_issues") {
       if (++this.searches > 50) throw new Error("GitHub issue search limit reached for this attempt");
       return this.github.searchIssues(String(request.args.query ?? "").slice(0, 1_000), request.args.state as any);
@@ -65,17 +84,16 @@ export class InvestigationBridge {
 }
 
 function summarizeRequest(request: Request): LogFields {
-  if (request.method === "shell") return { commandLength: String(request.args.command ?? "").length, timeoutMs: request.args.timeoutMs };
-  if (request.method === "search_issues") return { queryLength: String(request.args.query ?? "").length, state: request.args.state };
-  if (request.method === "get_issue") return { issueNumber: request.args.number };
-  if (request.method !== "submit_investigation") return {};
+  const summary = summarizeInvestigationToolArguments(request.method, request.args);
+  if (request.method !== "submit_investigation") return summary;
   const result = request.args.result && typeof request.args.result === "object" ? request.args.result as Record<string, unknown> : {};
   return {
-    disposition: result.disposition,
-    submittedFields: Object.keys(result).sort(),
+    ...summary,
     evidenceCount: Array.isArray(result.evidence) ? result.evidence.length : undefined,
     suspectedLocationCount: Array.isArray(result.suspectedLocations) ? result.suspectedLocations.length : undefined,
     missingInformationCount: Array.isArray(result.missingInformation) ? result.missingInformation.length : undefined,
-    artifactCount: Array.isArray(result.artifactPaths) ? result.artifactPaths.length : undefined,
   };
 }
+
+function optionalString(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
+function optionalNumber(value: unknown): number | undefined { return typeof value === "number" ? value : undefined; }
