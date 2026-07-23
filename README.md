@@ -4,8 +4,8 @@ Slopline is a self-hosted, AI-assisted bug-triage worker. One process can boot a
 
 ## How it works
 
-1. A reporting client sends a versioned JSON report to Slopline's static Nostr identity.
-2. Slopline verifies and decrypts the NIP-17 message, validates the report, and persists it to a SQLite queue.
+1. A Reporting Client sends a versioned Submission with an Intake Secret and nested Bug Report to the shared Nostr Inbox Identity.
+2. Slopline verifies and decrypts the NIP-17 message, resolves its Project from the Intake Secret, strips the secret, assigns a Report ID, and persists the Accepted Report to one SQLite FIFO.
 3. A worker creates a disposable writable worktree at a recorded repository commit.
 4. Pi investigates with a real shell inside the Slopline container and scoped, read-only GitHub issue tools.
 5. Pi searches for duplicates, examines source, runs tests or experiments, and submits a structured recommendation.
@@ -35,7 +35,7 @@ Slopline's Bun worker owns deterministic mechanics:
 ## Reliability and security
 
 - The MVP accepts NIP-17 messages only and advertises 1–3 configured inbox relays through a signed `kind:10050` event.
-- Reports are deduplicated by Nostr delivery identities and by `(sender public key, report.id)`.
+- Transport Duplicates are recognized by outer and inner Nostr event IDs; distinct messages remain distinct Reports even when their content matches.
 - Pi runs as a pinned, non-interactive process using a mandatory configured provider and model.
 - Each investigation gets a disposable writable Git worktree and a real Bash shell inside the Slopline Docker container.
 - The shell receives a minimal environment, but it is not sandboxed by Slopline and may access the container filesystem and network.
@@ -147,14 +147,14 @@ The single GitHub App must have metadata access everywhere, contents read on eve
 
 ## Demo app
 
-The nested [demo app](demo/README.md) provides a minimal browser-to-Slopline end-to-end path. It shows one deliberately broken action, collects a summary and description in a shadcn/ui dialog, and publishes the resulting `slopline.report.v1` payload as a NIP-17 private message.
+The nested [demo app](demo/README.md) provides a minimal browser-to-Slopline end-to-end path. It shows one deliberately broken action, collects a summary and description in a shadcn/ui dialog, and publishes a `slopline.submission.v1` envelope containing the configured Intake Secret and nested `slopline.report.v1` Bug Report.
 
 Start Slopline first. Copy the `publicKey` from the `worker.started` log entry, then configure the demo with that key and the same relay list:
 
 ```bash
 cd demo
 cp .env.example .env.local
-# Edit VITE_SLOPLINE_PUBLIC_KEY and VITE_SLOPLINE_RELAYS.
+# Edit VITE_SLOPLINE_PUBLIC_KEY, VITE_SLOPLINE_INTAKE_SECRET, and VITE_SLOPLINE_RELAYS.
 bun install --frozen-lockfile
 bun run dev
 ```
@@ -172,9 +172,9 @@ When running from the checkout, use `bun run index.ts <command>`. The package sh
 
 ```bash
 bun run start   # run the worker
-bun run schema  # print the report JSON Schema
+bun run schema  # print the Submission JSON Schema
 bun run check   # type-check
 bun test        # run the test suite
 ```
 
-Runtime output is structured JSON; decrypted reports and credentials are redacted from logs. The report wire format and field limits are described in [Report contract](docs/report-contract.md); `bun run schema` is the executable JSON Schema source for reporting clients.
+Runtime output is structured JSON; decrypted reports and credentials are redacted from logs. The Submission wire format and field limits are described in [Submission contract](docs/report-contract.md); `bun run schema` is the executable JSON Schema source for Reporting Clients.

@@ -44,7 +44,7 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
     const project = projects[0]!;
     const sourceGithub = githubRuntime.forRepository(project.source);
     const github = githubRuntime.forRepository(project.issues);
-    const inbox = new ReportInbox(store, config.reports); nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
+    const inbox = new ReportInbox(store, config.reports, projects, logger); nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
     const workspaces = new GitRepositoryWorkspace(join(config.investigationRoot, project.id), sourceGithub, project.source, config.preparationCommands);
     const investigator = dependencies.investigator ?? new PiInvestigator(config, github, logger);
     const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;

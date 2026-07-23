@@ -1,12 +1,12 @@
 # Implementation architecture
 
-Status: accepted MVP architecture
+Status: multi-Project intake implemented; Investigation architecture changes continue under parent specification #5
 
 See [MVP decisions](mvp-decisions.md) for the complete decision record and [Report contract](report-contract.md) for the wire envelope.
 
 ## Goal
 
-Slopline turns an encrypted Nostr bug report into at most one useful GitHub issue. It combines a durable, deterministic Bun worker with a capable Pi investigator:
+Slopline turns an encrypted Nostr Submission into at most one useful GitHub issue. It combines a durable, deterministic Bun worker with a capable Pi investigator:
 
 - Bun owns receipt, validation, persistence, leases, retries, credentials, publication, and idempotency.
 - Pi owns semantic triage: understanding reports, exploring code, running experiments, finding duplicates, and recommending issue content.
@@ -17,10 +17,10 @@ The design gives Pi broad investigative capability while keeping GitHub writes a
 
 ```mermaid
 flowchart LR
-    Client["Reporting client"] -->|"NIP-17 JSON report"| Relays["Configured Nostr inbox relays"]
+    Client["Reporting Client"] -->|"NIP-17 Submission"| Relays["Shared Inbox Identity relays"]
     Relays --> Worker["Slopline Bun worker"]
     Worker <--> DB["SQLite inbox and queue"]
-    Worker <--> GitHub["Configured private GitHub repository"]
+    Worker <--> GitHub["Configured Project repositories"]
     Worker --> Mirror["Persistent bare Git mirror"]
     Mirror --> Worktree["Disposable report worktree"]
     Worker <--> Pi["Pinned Pi investigator"]
@@ -29,7 +29,7 @@ flowchart LR
     Pi -->|"Direct container shell"| Worktree
 ```
 
-One deployment owns one static Nostr identity, one SQLite database, one GitHub App installation, one persistent repository mirror, and one target repository.
+One deployment owns one Inbox Identity, one SQLite database and global FIFO, one GitHub App identity, and a validated catalog of Projects.
 
 ## Runtime processes and trust
 
@@ -84,10 +84,10 @@ sequenceDiagram
     participant Pi as "Pi Investigator"
     participant GH as "GitHubGateway"
 
-    Client->>Relay: NIP-17 private DM
+    Client->>Relay: NIP-17 Submission
     Relay->>Inbox: kind:1059 gift wrap
-    Inbox->>Inbox: verify, unwrap, validate
-    Inbox->>Store: persist receipt and accepted report
+    Inbox->>Inbox: verify, unwrap, admit, route, validate
+    Inbox->>Store: persist sanitized Accepted Report
     Store->>Repo: claim report and prepare worktree
     Repo-->>Store: worktree and commit SHA
     Store->>Pi: start investigation
@@ -111,17 +111,9 @@ Relay cursors persist per relay. Reconnects query from the last successful times
 
 ### 2. Persist and validate
 
-`ReportInbox.accept()`:
+`ReportInbox.accept()` parses the strict `slopline.submission.v1` envelope, uses its Intake Secret to resolve exactly one Project, validates the nested `slopline.report.v1` Bug Report, and removes the Intake Secret at the routing seam. Unknown or malformed secrets are silently dropped. Admitted invalid reports produce only bounded Project-level diagnostics.
 
-- Records the outer and inner Nostr event identities.
-- Parses the inner content as JSON.
-- Validates `slopline.report.v1` through TypeBox.
-- Applies configurable payload and sender/global rate limits.
-- Deduplicates the logical report by `(sender public key, report.id)`.
-- Stores the original and normalized values.
-- Enqueues a valid unique report as `received` in the same transaction.
-
-Rejected events remain recorded with their reason but do not enter the investigation queue.
+The store applies process-wide sender and global rate limits, recognizes Transport Duplicates by outer or inner Nostr event ID, assigns a local UUIDv4 Report ID, and atomically enqueues one normalized Accepted Report. Rejections, raw encrypted events, decrypted Submissions, and formatting-preserving report copies are not retained.
 
 ### 3. Claim and prepare
 
@@ -250,9 +242,9 @@ The write-capable `IssuePublisher` is not projected into Pi.
 
 ## Report and investigation schemas
 
-Both schemas are authored with TypeBox and compiled for runtime validation:
+The wire and Investigation schemas are authored with TypeBox and compiled for runtime validation:
 
-- `BugReportV1` validates the NIP-17 JSON payload and exports the reporting-client JSON Schema.
+- `SubmissionV1` validates the NIP-17 JSON payload and exports the Reporting Client JSON Schema; its nested `BugReportV1` has no client-chosen Report ID.
 - `InvestigationResultV1` defines Pi's final submission tool and the only value accepted back into the publication pipeline.
 
 Verbose reports are accepted within configurable abuse-prevention ceilings. Large reports live as worktree artifacts so Pi can inspect their full content on demand without making the initial prompt unnecessarily large.
@@ -262,12 +254,11 @@ Verbose reports are accepted within configurable abuse-prevention ceilings. Larg
 SQLite runs in WAL mode with migrations applied at startup. The initial schema should include:
 
 - `relay_cursors`: relay URL, last successfully persisted timestamp, and update time.
-- `inbound_events`: outer event ID, inner event ID, sender, receipt time, original JSON, and acceptance/rejection disposition.
-- `reports`: internal ID, sender, client report ID, normalized report, queue state, attempt count, next attempt, lease, suppression reason, and terminal error.
+- `reports`: monotonic FIFO order, local Report ID, Project ID, normalized Bug Report, minimal Nostr provenance, queue state, attempt count, next attempt, lease, suppression reason, and terminal error.
 - `attempts`: report ID, attempt number, start/end times, repository commit, Pi/provider/model versions, outcome, and diagnostic metadata.
 - `publications`: unique report ID, GitHub issue number/URL, marker, and publication time.
 
-Unique constraints enforce the Nostr and logical deduplication keys plus one publication record per report.
+Unique constraints enforce outer and inner Nostr Transport Duplicate keys plus one publication record per Report.
 
 ## Queue state machine
 

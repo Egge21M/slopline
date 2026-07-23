@@ -62,7 +62,6 @@ export function App() {
 
     const report: BugReportV1 = {
       schema: "slopline.report.v1",
-      id: crypto.randomUUID(),
       summary: summary.trim(),
       description: description.trim(),
       observedBehavior:

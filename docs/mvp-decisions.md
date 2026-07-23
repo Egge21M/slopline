@@ -1,6 +1,6 @@
 # MVP decisions
 
-Status: accepted
+Status: legacy MVP record; superseded for multi-Project static triage by parent specification #5 and the ADRs in `docs/adr/`
 
 This record captures the decisions made during the product and technical grilling sessions. It is the source of truth for MVP scope. Later changes should update this file and the architecture together.
 
