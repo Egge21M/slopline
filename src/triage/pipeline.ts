@@ -17,18 +17,20 @@ export class TriagePipeline {
   async processNext(): Promise<ProcessOutcome> {
     const report = this.store.claim(this.config.queue.leaseMs);
     if (!report) return { status: "idle" };
-    const project = this.workspaces.forProject(report.projectId);
-    const started = this.clock.now().getTime(); let selectedCommit: string | undefined;
+    const started = this.clock.now().getTime(); let selectedCommit: string | undefined; let sourceRepository: string | undefined;
     const correlated = (fields: Record<string, unknown> = {}) => ({
       projectId: report.projectId, reportId: report.id, attempt: report.attempt,
-      sourceRepository: `${project.source.owner}/${project.source.name}`,
+      ...(sourceRepository ? { sourceRepository } : {}),
       ...(selectedCommit ? { commit: selectedCommit } : {}), ...fields,
     });
     const heartbeat = setInterval(() => {
       if (!this.store.renewLease(report, this.config.queue.leaseMs)) this.logger.log("error", "triage.lease_lost", correlated());
     }, Math.max(1_000, Math.floor(this.config.queue.leaseMs / 3)));
-    this.logger.log("info", "triage.started", correlated({ provider: this.config.pi.provider, model: this.config.pi.model }));
     try {
+      const project = this.workspaces.forProject(report.projectId);
+      const resolvedSourceRepository = `${project.source.owner}/${project.source.name}`;
+      sourceRepository = resolvedSourceRepository;
+      this.logger.log("info", "triage.started", correlated({ provider: this.config.pi.provider, model: this.config.pi.model }));
       const attempt = { reportId: report.id, attempt: report.attempt, projectId: report.projectId, source: project.source,
         provider: this.config.pi.provider, model: this.config.pi.model, piVersion: this.piVersion };
       this.store.recordAttemptContext(attempt);
@@ -37,7 +39,7 @@ export class TriagePipeline {
       }, async (workspace) => {
       this.logger.log("debug", "triage.workspace_prepared", correlated());
       const result = await this.investigator.investigate({ projectId: report.projectId,
-        sourceRepository: `${project.source.owner}/${project.source.name}`, reportId: report.id, workspace });
+        sourceRepository: resolvedSourceRepository, reportId: report.id, workspace });
       this.logger.log("debug", "triage.investigation_completed", correlated({ disposition: result.disposition,
         confidence: result.confidence, evidenceCount: result.evidence.length, suspectedLocationCount: result.suspectedLocations.length,
         missingInformationCount: result.missingInformation.length, artifactCount: result.artifactPaths?.length ?? 0 }));

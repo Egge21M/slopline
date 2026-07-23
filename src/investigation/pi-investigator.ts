@@ -51,8 +51,8 @@ export class PiInvestigator implements Investigator {
       ]);
       if (completion.settled) { proc.stdin.end(); proc.kill(); await proc.exited; }
       const stderr = await stderrPromise;
-      if (stderr) this.logger.log("debug", "pi.stderr", { ...context, stderrBytes: Buffer.byteLength(stderr), stderr: stderr.slice(-8_000) });
-      if (!completion.settled) throw new SloplineError(`Pi exited ${completion.code}: ${stderr}`, "retryable");
+      if (stderr) this.logger.log("debug", "pi.stderr", { ...context, stderrBytes: Buffer.byteLength(stderr) });
+      if (!completion.settled) throw new SloplineError(`Pi exited ${completion.code}`, "retryable");
       if (!bridge.result) {
         this.logger.log("debug", "pi.missing_submission", { ...context, durationMs: Date.now() - started });
         throw new SloplineError("Pi completed without submitting an investigation", "retryable");

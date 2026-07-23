@@ -59,6 +59,51 @@ setTimeout(() => process.exit(2), 5000);
   expect(completed?.fields).toMatchObject({ projectId: "project", sourceRepository: "owner/source", reportId: "report", attempt: 1, commit: "abc" });
 });
 
+test("Pi adapter never exposes stderr contents through logs or retry errors", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-pi-stderr-")); dirs.push(root);
+  const workspace = join(root, "workspace"); await mkdir(join(workspace, ".slopline"), { recursive: true });
+  const reportMarker = "private-report-marker"; const credentialMarker = "private-credential-marker";
+  await writeFile(join(workspace, ".slopline", "report.json"), JSON.stringify({ description: reportMarker }));
+  const executable = join(root, "fake-pi.mjs");
+  await writeFile(executable, `#!/usr/bin/env node
+import { readFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+process.stdin.once("data", () => {
+  spawn(process.execPath, ["-e", "setTimeout(() => {}, 1000)"], { stdio: ["ignore", "inherit", "ignore"] }).unref();
+  console.error(readFileSync(".slopline/report.json", "utf8"));
+  console.error(process.env.FAKE_API_KEY);
+  process.exit(7);
+});
+`); await chmod(executable, 0o700);
+  const config: SloplineConfig = {
+    schema: "slopline.config.v1",
+    inbox: { privateKey: "00".repeat(32), relays: ["wss://relay.example"] },
+    storage: { databasePath: join(root, "db"), investigationRoot: join(root, "investigations") },
+    databasePath: join(root, "db"), investigationRoot: join(root, "investigations"), nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
+    github: { appId: 1, privateKey: "fake" },
+    pi: { provider: "fake", model: "fake", reasoning: "off", fastMode: true, executable, timeoutMs: 3_000,
+      credentials: { FAKE_API_KEY: credentialMarker } },
+    queue: { leaseMs: 1_000, pollMs: 10, maxAttempts: 1, backoffBaseMs: 10, backoffMaxMs: 10 },
+    rateLimits: { maxReportBytes: 1_000, senderPerHour: 10, globalPerHour: 10 },
+    logging: { level: "error" },
+    projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 1, branch: "main" } }],
+    reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, shell: { timeoutMs: 1_000, maxOutputBytes: 1_000 },
+    preparationCommands: [], logLevel: "error",
+  };
+  const logger = new CapturingLogger("debug"); const investigator = new PiInvestigator(config, {} as GitHubGateway, logger);
+  let failure: Error | undefined;
+  try {
+    await investigator.investigate({ projectId: "project", sourceRepository: "owner/source", reportId: "report",
+      workspace: { path: workspace, reportPath: join(workspace, ".slopline", "report.json"), commit: "abc", reportId: "report", attempt: 1 } });
+  } catch (error) { failure = error as Error; }
+
+  expect(failure?.message).toBe("Pi exited 7");
+  const observableOutput = JSON.stringify({ failure: failure?.message, records: logger.records });
+  expect(observableOutput).not.toContain(reportMarker);
+  expect(observableOutput).not.toContain(credentialMarker);
+  expect(logger.records.find((record) => record.event === "pi.stderr")?.fields).toMatchObject({ stderrBytes: expect.any(Number) });
+});
+
 test("Pi RPC debug summaries expose stop and tool status without transcript contents", () => {
   const event = {
     type: "message_end",

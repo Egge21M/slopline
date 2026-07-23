@@ -143,6 +143,38 @@ test("routes rotating Intake Secrets into one sanitized global FIFO", async () =
   expect(databaseBytes.includes(firstSecret) || databaseBytes.includes(rotatedSecret) || databaseBytes.includes(secondSecret)).toBeFalse();
 });
 
+test("fails a queued Report once when its Project is no longer configured", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-removed-project-")); roots.push(root);
+  const path = join(root, "slopline.yaml"); const removedSecret = "01".repeat(32);
+  await writeFile(path, yaml(`  - id: removed-app
+    intakeSecrets: ["${removedSecret}"]
+    source:
+      owner: example
+      name: removed
+      installationId: 11
+`));
+  const firstRuntime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+  const accepted = firstRuntime.acceptVerifiedMessage(verifiedMessage({
+    schema: "slopline.submission.v1", intakeSecret: removedSecret,
+    report: { schema: "slopline.report.v1", summary: "Queued", description: "Waiting for Investigation." },
+  }, "removed-project-report"));
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
+  firstRuntime.close();
+
+  await writeFile(path, yaml(`  - id: replacement-app
+    intakeSecrets: ["${"02".repeat(32)}"]
+    source:
+      owner: example
+      name: replacement
+      installationId: 12
+`));
+  const restarted = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator: fakePi, piVersion: "test" });
+  try {
+    await expect(restarted.processNextReport()).resolves.toEqual({ status: "failed", reportId: accepted.reportId });
+    await expect(restarted.processNextReport()).resolves.toEqual({ status: "idle" });
+  } finally { restarted.close(); }
+});
+
 test("silently drops unknown or malformed Intake Secrets before persistence", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-silent-drop-")); roots.push(root);
   const path = join(root, "slopline.yaml"); const activeSecret = "01".repeat(32); const attackerMarker = "attacker-controlled-marker";
@@ -348,6 +380,42 @@ test("processes the global Project FIFO without exposing Intake Secrets downstre
     { project_id: "first-app" }, { project_id: "second-app" }, { project_id: "first-app" },
   ]);
   db.close();
+});
+
+test("investigates an explicitly configured Source branch instead of the repository default", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-explicit-branch-")); roots.push(root);
+  const home = join(root, "home"); const source = join(root, "source"); await mkdir(home); await mkdir(source);
+  await git(["init", "--initial-branch=main"], source); await writeFile(join(source, "version.txt"), "default branch\n"); await git(["add", "version.txt"], source);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "default"], source);
+  await git(["checkout", "-b", "release"], source); await writeFile(join(source, "version.txt"), "configured branch\n"); await git(["add", "version.txt"], source);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "release"], source);
+  const releaseCommit = await git(["rev-parse", "HEAD"], source); await git(["checkout", "main"], source);
+  await writeFile(join(home, ".gitconfig"), `[protocol "file"]\n\tallow = always\n[url "file://${source}"]\n\tinsteadOf = https://github.com/example/source.git\n`);
+  const path = join(root, "slopline.yaml"); const intakeSecret = "01".repeat(32);
+  await writeFile(path, yaml(`  - id: branch-app
+    intakeSecrets: ["${intakeSecret}"]
+    source:
+      owner: example
+      name: source
+      installationId: 11
+      branch: release
+`));
+  let investigatedContents = ""; let investigatedCommit = "";
+  const investigator: Investigator = { investigate: async (input) => {
+    investigatedContents = await readFile(join(input.workspace.path, "version.txt"), "utf8"); investigatedCommit = input.workspace.commit;
+    return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
+      analysis: "The report needs developer verification.", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.4 };
+  } };
+  const originalHome = process.env.HOME; process.env.HOME = home; let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+  try {
+    runtime = await createRuntime(await loadConfigFile(path), { github: new FakeGitHub(), investigator, piVersion: "test" });
+    runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret,
+      report: { schema: "slopline.report.v1", summary: "Release", description: "Inspect the configured branch." } }, "explicit-branch"));
+    await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "issue_created" });
+  } finally {
+    runtime?.close(); if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  }
+  expect(investigatedContents).toBe("configured branch\n"); expect(investigatedCommit).toBe(releaseCommit);
 });
 
 test("permits only one active Investigation across Projects", async () => {
