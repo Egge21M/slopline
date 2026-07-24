@@ -40,7 +40,7 @@ export class TriagePipeline {
         provider: this.config.pi.provider, model: this.config.pi.model, piVersion: this.piVersion };
       this.store.recordAttemptContext(attempt);
       activeRepositoryContext = { repositoryRole: "source" };
-      return await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
+      const outcome: ProcessOutcome = await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
         selectedCommit = commit; this.store.recordAttemptCommit(report.id, report.attempt, commit);
       }, async (workspace) => {
       this.logger.log("debug", "triage.workspace_prepared", correlated());
@@ -61,10 +61,12 @@ export class TriagePipeline {
         activeRepositoryContext = undefined;
         this.store.completeSuppressed(report, result);
         this.finished("suppressed", correlated(), started);
+        activeRepositoryContext = { repositoryRole: "source" };
         return { status: "suppressed", reportId: report.id };
       }
       if (result.disposition === "spam") {
         this.store.completeSuppressed(report, result); this.finished("suppressed", correlated(), started);
+        activeRepositoryContext = { repositoryRole: "source" };
         return { status: "suppressed", reportId: report.id };
       }
       const rendered = renderIssue(report.report, result, report.id, workspace.commit, project.source);
@@ -81,8 +83,11 @@ export class TriagePipeline {
       this.store.completePublication(report, project.issues, published.number, published.url, rendered.marker, result);
       this.logger.log("debug", "triage.publication_recorded", correlated({ ...issueContext, issueNumber: published.number }));
       this.finished("issue_created", correlated(), started, { issueNumber: published.number, reconciled: Boolean(existing) });
+      activeRepositoryContext = { repositoryRole: "source" };
       return { status: "issue_created", reportId: report.id };
       });
+      activeRepositoryContext = undefined;
+      return outcome;
     } catch (value) {
       const error = asError(value); const retry = isRetryable(value) && report.attempt < this.config.queue.maxAttempts;
       const retryAt = retry ? new Date(this.clock.now().getTime() + this.backoff.delayMs(report.attempt)) : null;
