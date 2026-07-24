@@ -111,19 +111,41 @@ export class GitHubAppGateway implements GitHubGateway {
 
 export function issueMarker(reportId: string): string { return `slopline-report:${reportId}`; }
 
-export function renderIssue(report: BugReportV1, result: InvestigationResult, reportId: string, commit: string): { title: string; body: string; labels: string[]; marker: string } {
+export function renderIssue(report: BugReportV1, result: InvestigationResult, reportId: string, commit: string,
+  sourceRepository: { owner: string; name: string }): { title: string; body: string; labels: string[]; marker: string } {
   if (result.disposition !== "create" && result.disposition !== "needs-verification") throw new SloplineError("Suppressed results cannot be rendered as issues", "terminal");
   const marker = issueMarker(reportId);
-  const evidence = result.evidence.length ? result.evidence.map((item) => `- ${item.claim}${item.source ? ` — \`${item.source}\`` : ""}`).join("\n") : "- No concrete evidence collected";
-  const locations = result.suspectedLocations.length ? result.suspectedLocations.map((item) => `- \`${item}\``).join("\n") : "- Unknown";
+  const findingLines = result.sourceFindings.map((finding) => {
+    const path = finding.path.split("/").map(encodeGitHubPathSegment).join("/");
+    const lines = finding.startLine === undefined ? "" : `#L${finding.startLine}${finding.endLine === finding.startLine ? "" : `-L${finding.endLine}`}`;
+    const url = `https://github.com/${encodeURIComponent(sourceRepository.owner)}/${encodeURIComponent(sourceRepository.name)}/blob/${encodeURIComponent(commit)}/${path}${lines}`;
+    return `- [${escapeMarkdownLabel(finding.path)}](${url}) — ${finding.observation}`;
+  });
+  const findings = boundedFindingLines(findingLines);
   const missing = result.missingInformation.length ? result.missingInformation.map((item) => `- ${item}`).join("\n") : "- None identified";
   const steps = report.reproductionSteps?.length ? report.reproductionSteps.map((step, i) => `${i + 1}. ${step}`).join("\n") : "Not provided.";
   const runtime = JSON.stringify({ app: report.app, environment: report.environment, attachmentReferences: report.attachmentReferences }, null, 2);
-  const content = `## User report\n\n${report.description}\n\n### Observed\n\n${report.observedBehavior ?? "Not separately provided."}\n\n### Expected\n\n${report.expectedBehavior ?? "Not separately provided."}\n\n### Reproduction steps\n\n${steps}\n\n### Runtime context\n\n\`\`\`json\n${runtime}\n\`\`\`\n\n## Agent investigation\n\n${result.summary}\n\n${result.analysis}\n\n### Evidence\n\n${evidence}\n\n### Suspected source locations\n\n${locations}\n\n### Reproduction hypothesis\n\n${result.reproductionHypothesis ?? "Not established."}\n\n### Missing information\n\n${missing}`;
-  const footer = `\n\n---\nInvestigated commit: \`${commit}\`  \nConfidence: ${Math.round(result.confidence * 100)}%\n\n<!-- ${marker} -->`;
+  const protectedContent = `## Agent investigation\n\n> Slopline performed static source inspection and did not build, execute, test, or reproduce the application.\n\n### Source Findings\n\n${findings}\n\nInvestigated commit: \`${commit}\`  \nConfidence: ${Math.round(result.confidence * 100)}%\n\n<!-- ${marker} -->`;
+  const content = `\n\n### Analysis\n\n${result.summary}\n\n${result.analysis}\n\n### Missing information\n\n${missing}\n\n## User report\n\n${report.description}\n\n### Observed\n\n${report.observedBehavior ?? "Not separately provided."}\n\n### Expected\n\n${report.expectedBehavior ?? "Not separately provided."}\n\n### Reproduction steps\n\n${steps}\n\n### Runtime context\n\n\`\`\`json\n${runtime}\n\`\`\``;
   const limit = 64_000;
-  const truncated = content.length + footer.length > limit;
+  const truncated = protectedContent.length + content.length > limit;
   const notice = "\n\n> The rendered issue was truncated. The complete Accepted Report remains in Slopline's durable store.";
-  const body = truncated ? `${content.slice(0, limit - footer.length - notice.length)}${notice}${footer}` : `${content}${footer}`;
+  const body = truncated ? `${protectedContent}${content.slice(0, limit - protectedContent.length - notice.length)}${notice}` : `${protectedContent}${content}`;
   return { title: result.title, body, labels: result.disposition === "needs-verification" ? ["needs-verification"] : [], marker };
+}
+
+function escapeMarkdownLabel(value: string): string { return value.replaceAll("\\", "\\\\").replaceAll("[", "\\[").replaceAll("]", "\\]"); }
+function encodeGitHubPathSegment(value: string): string {
+  return encodeURIComponent(value).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
+}
+function boundedFindingLines(lines: string[]): string {
+  if (!lines.length) return "- No Source Finding could be localized by static inspection.";
+  const limit = 48_000; const included: string[] = []; let length = 0;
+  for (const line of lines) {
+    const addition = line.length + (included.length ? 1 : 0);
+    if (length + addition > limit) break;
+    included.push(line); length += addition;
+  }
+  const omitted = lines.length - included.length;
+  return `${included.join("\n")}${omitted ? `\n- ${omitted} additional Source Finding${omitted === 1 ? " was" : "s were"} omitted from bounded issue rendering.` : ""}`;
 }

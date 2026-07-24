@@ -66,7 +66,8 @@ test("pipeline creates one needs-verification issue and records the publication"
   const payload = { schema: "slopline.report.v1" as const, summary: "Save crashes", description: "It exits." };
   const accepted = store.accept({ projectId: "project", report: payload, outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
   if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
-  const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.", analysis: "The code path is plausible but no reproducer was available.", evidence: [{ claim: "save.ts dereferences an optional value", source: "src/save.ts:10" }], suspectedLocations: ["src/save.ts:10"], missingInformation: ["Exact input"], confidence: 0.6 };
+  const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.",
+    analysis: "The code path is plausible but static inspection cannot establish the runtime behavior.", sourceFindings: [], missingInformation: ["Exact input"], confidence: 0.6 };
   const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub(); const logger = new CapturingLogger("debug");
   const pipeline = new TriagePipeline(store, projectWorkspaces(workspace), investigator, github, config, { delayMs: () => 10 }, clock, logger, "test");
   expect((await pipeline.processNext()).status).toBe("issue_created"); expect(workspace.disposed).toBeTrue(); expect(github.created?.labels).toEqual(["needs-verification"]);

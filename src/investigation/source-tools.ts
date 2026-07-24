@@ -1,6 +1,7 @@
 import { lstat, realpath } from "node:fs/promises";
 import { isAbsolute, relative, resolve, win32 } from "node:path";
 import { SloplineError } from "../shared/errors.ts";
+import type { SourceFinding } from "./result-schema.ts";
 
 export interface SourceToolLimits {
   maxListEntries: number;
@@ -121,6 +122,24 @@ export class SourceTools {
     const actualEnd = numbered.length ? startLine + numbered.length - 1 : startLine - 1;
     return { path, startLine, endLine: actualEnd, totalLines: lines.length, content: numbered.join("\n"),
       truncated: outputTruncated || actualEnd < requestedEnd };
+  }
+
+  async validateFindings(findings: readonly SourceFinding[]): Promise<void> {
+    for (const finding of findings) {
+      const path = normalizePath(finding.path, false); const file = this.files.get(path);
+      if (path !== finding.path || !file || !(await this.isAccessible(path))) {
+        throw new SloplineError("Source Finding path is not an accessible regular tracked file at the selected commit", "terminal");
+      }
+      const hasStart = finding.startLine !== undefined; const hasEnd = finding.endLine !== undefined;
+      if (hasStart !== hasEnd || (hasStart && finding.endLine! < finding.startLine!)) {
+        throw new SloplineError("Source Finding line range is invalid", "terminal");
+      }
+      if (!hasStart) continue;
+      const content = await this.content(file);
+      if (isBinary(content) || finding.endLine! > sourceLines(content.toString("utf8")).length) {
+        throw new SloplineError("Source Finding line range is outside the selected commit", "terminal");
+      }
+    }
   }
 
   private async content(file: TrackedFile): Promise<Buffer> { return git(this.root, ["cat-file", "blob", file.oid]); }

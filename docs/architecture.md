@@ -75,6 +75,8 @@ Every requested path is normalized and must also resolve to a regular file benea
 
 `read_source` returns bounded numbered lines. `search_source` performs bounded literal text search. `list_source` and every tool call have finite result and call limits.
 
+Submitted Source Findings are checked against the same selected Git tree. Each finding names one canonical regular tracked path, carries either no line range or a complete in-bounds range, and has a concise bounded observation. A `create` result requires at least one valid Source Finding; `needs-verification` may remain unlocalized.
+
 ## Deep runtime module
 
 The primary application seam is returned by `createRuntime()`:
@@ -93,7 +95,7 @@ Focused `SourceTools` tests are the one lower seam justified by the security-sen
 
 ## Persistence and retries
 
-SQLite stores normalized Accepted Reports, Project bindings, minimal Nostr provenance, attempts, publications, and repository audit fields. The queue preserves one global FIFO and one active Investigation. Retryable failures use the configured lease and exponential-backoff policy; each retry refreshes the Source branch and may record a newer commit without rewriting earlier attempt history.
+SQLite stores normalized Accepted Reports, Project bindings, minimal Nostr provenance, attempts, publications, and repository audit fields. The queue preserves one global FIFO and one active Investigation. Retryable failures use the configured lease and exponential-backoff policy; each retry refreshes the Source branch and may record a newer commit without rewriting earlier attempt history. Published issue bodies include commit-pinned Source Finding links and an explicit static-inspection notice. A hidden marker containing only the Report ID reconciles an issue created before local publication recording.
 
 ## Configuration
 
@@ -103,6 +105,7 @@ Startup validates every Project and repository before relay intake. Repository m
 
 ## Verification
 
-- Deep runtime tests cover admission, sanitized Investigation input, the Pi allowlist, FIFO behavior, Project source selection, retries, and cleanup.
-- Focused source-tool tests cover tracked commits, numbering, limits, normalization, binary and large files, symlinks, submodules, traversal, realpath escapes, and Project isolation.
+- Deep runtime tests cover admission, sanitized Investigation input, the Pi allowlist, FIFO behavior, Project source selection, Source Finding validation, dispositions, publication reconciliation, retries, and cleanup.
+- Focused source-tool tests cover tracked commits, Source Finding paths and ranges, numbering, limits, normalization, binary and large files, symlinks, submodules, traversal, realpath escapes, and Project isolation.
+- Rendering tests cover commit-pinned links, path escaping, static-inspection notices, labels, confidence, truncation, and Report-ID markers.
 - TypeScript is checked with `bun run check`; the complete test suite runs with `bun test`.

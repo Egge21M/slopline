@@ -119,3 +119,17 @@ test("reads an empty regular tracked source file", async () => {
     path: "empty.txt", startLine: 1, endLine: 0, totalLines: 0, content: "", truncated: false,
   });
 });
+
+test("validates Source Findings against the selected commit", async () => {
+  const { root, commit } = await fixture();
+  await writeFile(join(root, "src/app.ts"), "changed after selection\n");
+  await writeFile(join(root, "src/untracked.ts"), "not in the selected commit\n");
+  const source = await SourceTools.create(root, commit);
+
+  await expect(source.validateFindings([
+    { path: "src/app.ts", observation: "The selected blob contains the matching branch.", startLine: 2, endLine: 3 },
+  ])).resolves.toBeUndefined();
+  await expect(source.validateFindings([
+    { path: "src/untracked.ts", observation: "This file is outside the selected commit." },
+  ])).rejects.toThrow("Source Finding path is not an accessible regular tracked file at the selected commit");
+});

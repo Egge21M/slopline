@@ -27,7 +27,8 @@ class CapturingLogger extends Logger {
 test("Pi adapter keeps its bridge socket short when the investigation path is long", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-pi-")); dirs.push(root); const workspace = join(root, "workspace"); const commit = await prepareWorkspace(workspace);
   const investigationRoot = join(root, "investigations-" + "x".repeat(140));
-  const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "create", title: "Issue", summary: "Summary", analysis: "Analysis", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.7 };
+  const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "create", title: "Issue", summary: "Summary", analysis: "Analysis",
+    sourceFindings: [{ path: "README.md", observation: "The fixture contains the inspected source." }], missingInformation: [], confidence: 0.7 };
   const executable = join(root, "fake-pi.mjs");
   await writeFile(executable, `#!/usr/bin/env node
 import { createConnection } from "node:net";

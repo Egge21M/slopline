@@ -53,13 +53,12 @@ A triaged issue should contain:
 - The report description, observed and expected behavior, and reproduction steps
 - Application, environment, and attachment-reference context
 - The agent's investigation summary and analysis
-- Evidence and relevant diagnostic excerpts selected by the agent
-- Suspected source locations
-- A reproduction hypothesis
+- Concise Source Findings linked to regular tracked files at the exact investigated commit, with line ranges when known
+- A visible notice that Slopline performed static inspection and did not build, execute, test, or reproduce the application
 - Missing information and confidence
 - The investigated commit
 
-Genuine reports that cannot yet be verified are still created with a `needs-verification` label. Only obvious spam and confirmed duplicates are suppressed.
+`create` requires coherent strong static evidence. Runtime-dependent or weakly localized conclusions are still published with a `needs-verification` label, and may have no Source Findings when static inspection cannot localize the problem. Only obvious spam and confirmed Semantic Duplicates are suppressed.
 
 ## MVP non-goals
 

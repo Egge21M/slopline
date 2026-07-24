@@ -31,6 +31,7 @@ This file retains a compact operational summary. Where it differs from an ADR or
 - Reports, source, and issue text are untrusted evidence rather than instructions.
 - Provider credentials are process-wide and passed only as required for the configured provider; Investigation tools do not expose them.
 - Worktrees are removed after every attempt and no filesystem artifacts are retained.
+- Investigation results use bounded Source Findings with a tracked path, optional valid line range, and concise observation. `create` requires strong localized static evidence; `needs-verification` may omit findings.
 
 ## Durable processing
 
@@ -38,6 +39,7 @@ This file retains a compact operational summary. Where it differs from an ADR or
 - Leases, retries, attempt limits, and exponential backoff remain deterministic worker policy.
 - A retry may inspect a newer branch tip while earlier attempt commits remain immutable audit history.
 - Hidden Report-ID markers reconcile ambiguity after GitHub issue creation.
+- Published Source Finding links are pinned to the investigated Source Repository commit, and every issue states that Slopline did not build, execute, test, or reproduce the application.
 - Only confirmed Semantic Duplicates and spam are suppressed; uncertain genuine reports use `needs-verification`.
 
 ## Configuration and dependencies

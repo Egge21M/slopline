@@ -52,13 +52,19 @@ ${projects}`;
 
 class FakeRepositoryGateway implements GitHubGateway {
   createdBodies: string[] = [];
+  existing: PublishedIssue | null = null;
+  issue: IssueDetail | null = null;
+  createTimeoutOnce = false;
   async installationToken() { return "token"; }
   async validateAccess() {}
   async searchIssues(): Promise<IssueSummary[]> { return []; }
-  async getIssue(): Promise<IssueDetail | null> { return null; }
-  async findByMarker(): Promise<PublishedIssue | null> { return null; }
+  async getIssue(number: number): Promise<IssueDetail | null> { return this.issue?.number === number ? this.issue : null; }
+  async findByMarker(): Promise<PublishedIssue | null> { return this.existing; }
   async createIssue(_title: string, body: string): Promise<PublishedIssue> {
-    this.createdBodies.push(body); return { number: this.createdBodies.length, url: `https://example.test/issues/${this.createdBodies.length}` };
+    this.createdBodies.push(body);
+    const published = { number: this.createdBodies.length, url: `https://example.test/issues/${this.createdBodies.length}` };
+    if (this.createTimeoutOnce) { this.createTimeoutOnce = false; this.existing = published; throw new Error("GitHub create timed out after accepting the issue"); }
+    return published;
   }
 }
 
@@ -121,7 +127,7 @@ process.stdin.once("data", async () => {
   try {
     const report = await call("read_report"); const list = await call("list_source", {});
     const read = await call("read_source", { path: "src/app.ts" });
-    await call("submit_investigation", { result: { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Static result", summary: "Static summary", analysis: JSON.stringify({ report, list, read }), evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.5 } });
+    await call("submit_investigation", { result: { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Static result", summary: "Static summary", analysis: JSON.stringify({ report, list, read }), sourceFindings: [{ path: "src/app.ts", startLine: 1, endLine: 1, observation: "The selected commit contains the inspected declaration." }], missingInformation: [], confidence: 0.5 } });
     console.log(JSON.stringify({ id: "investigate", type: "response", command: "prompt", success: true }));
     console.log(JSON.stringify({ type: "agent_settled" }));
   } catch (error) { console.log(JSON.stringify({ type: "response", command: "prompt", success: false, error: String(error) })); }
@@ -150,7 +156,120 @@ setTimeout(() => process.exit(5), 5000);
   }
   const published = github.gateway.createdBodies.join("\n");
   expect(published).toContain("Sanitized marker"); expect(published).toContain("selectedCommitSource");
+  expect(published).toContain(`/example/source/blob/${await git(["rev-parse", "HEAD"], source)}/src/app.ts#L1`);
   expect(published).not.toContain(intakeSecret); expect(published).not.toContain(credential); expect(published).not.toContain(outerId);
+});
+
+test("rejects create results without valid localized static evidence", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-runtime-create-validation-")); roots.push(root);
+  const home = join(root, "home"); const source = join(root, "source"); await mkdir(home); await mkdir(source);
+  await git(["init", "--initial-branch=main"], source); await writeFile(join(source, "app.ts"), "export const ready = true;\n"); await git(["add", "app.ts"], source);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], source);
+  await writeFile(join(home, ".gitconfig"), `[protocol "file"]\n\tallow = always\n[url "file://${source}"]\n\tinsteadOf = https://github.com/example/source.git\n`);
+  const path = join(root, "slopline.yaml"); const intakeSecret = "01".repeat(32);
+  await writeFile(path, yaml(`  - id: static-app
+    intakeSecrets: ["${intakeSecret}"]
+    source:
+      owner: example
+      name: source
+      installationId: 11
+      branch: main
+`).replace("maxAttempts: 3", "maxAttempts: 1"));
+  const invalidFindings = [
+    [],
+    [{ path: "untracked.ts", observation: "This path is not tracked in the selected commit." }],
+    [{ path: "app.ts", startLine: 1, endLine: undefined, observation: "The line range is incomplete." }],
+    [{ path: "app.ts", startLine: 2, endLine: 1, observation: "The line range is reversed." }],
+    [{ path: "app.ts", startLine: 1, endLine: 2, observation: "The line range extends beyond the selected blob." }],
+    Array.from({ length: 21 }, () => ({ path: "app.ts", observation: "Too many findings." })),
+    [{ path: "app.ts", observation: "x".repeat(2_001) }],
+    [{ path: "app.ts", observation: "   " }],
+  ];
+  let calls = 0;
+  const investigator: Investigator = { investigate: async () => {
+    calls += 1;
+    return {
+      schema: "slopline.investigation.v1", disposition: "create", title: "Unsupported conclusion", summary: "No valid localized evidence.",
+      analysis: "This conclusion is not anchored to the selected commit.", sourceFindings: invalidFindings[calls - 1]!, missingInformation: [], confidence: 0.9,
+    };
+  } };
+  const github = new FakeGitHub(); const originalHome = process.env.HOME; const originalError = console.error;
+  process.env.HOME = home; console.error = () => {}; let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
+  try {
+    runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test" });
+    for (const [index] of invalidFindings.entries()) {
+      runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret,
+        report: { schema: "slopline.report.v1", summary: `Invalid finding ${index}`, description: "The result violates the Source Finding contract." } }, `invalid-finding-${index}`));
+      await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "failed" });
+    }
+    expect(github.gateway.createdBodies).toEqual([]);
+  } finally {
+    runtime?.close(); console.error = originalError; if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  }
+});
+
+test("suppresses only valid Semantic Duplicates and spam and reconciles a create-timeout marker", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-runtime-dispositions-")); roots.push(root);
+  const home = join(root, "home"); const source = join(root, "source"); await mkdir(home); await mkdir(source);
+  await git(["init", "--initial-branch=main"], source); await writeFile(join(source, "app.ts"), "export const ready = true;\n"); await git(["add", "app.ts"], source);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], source);
+  await writeFile(join(home, ".gitconfig"), `[protocol "file"]\n\tallow = always\n[url "file://${source}"]\n\tinsteadOf = https://github.com/example/source.git\n`);
+  const path = join(root, "slopline.yaml"); const intakeSecret = "01".repeat(32);
+  await writeFile(path, yaml(`  - id: static-app
+    intakeSecrets: ["${intakeSecret}"]
+    source:
+      owner: example
+      name: source
+      installationId: 11
+      branch: main
+`).replace("maxAttempts: 3", "maxAttempts: 2").replace("backoffBaseMs: 100", "backoffBaseMs: 1"));
+  const worktreePaths: string[] = [];
+  const investigator: Investigator = { investigate: async ({ report, workspace }) => {
+    worktreePaths.push(workspace.path);
+    const common = { schema: "slopline.investigation.v1" as const, title: "Static triage", summary: "Static summary",
+      analysis: "Static analysis only.", sourceFindings: [], missingInformation: [], confidence: 0.7 };
+    if (report.summary === "duplicate" || report.summary === "unknown duplicate") {
+      return { ...common, disposition: "duplicate", duplicateIssueNumber: report.summary === "duplicate" ? 17 : 999,
+        duplicateRationale: "The existing issue describes the same failure." };
+    }
+    return { ...common, disposition: report.summary === "spam" ? "spam" : "needs-verification" };
+  } };
+  const github = new FakeGitHub(); github.gateway.issue = { number: 17, title: "Existing failure", state: "open", labels: [],
+    url: "https://example.test/issues/17", body: "Same failure", comments: [] };
+  const originalHome = process.env.HOME; const originalError = console.error; process.env.HOME = home; console.error = () => {};
+  let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined; let reconciledReportId = "";
+  try {
+    runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test" });
+    const accept = (summary: string, id: string) => runtime!.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret,
+      report: { schema: "slopline.report.v1", summary, description: "Disposition behavior." } }, id));
+    accept("duplicate", "disposition-duplicate");
+    await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "suppressed" });
+    accept("spam", "disposition-spam");
+    await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "suppressed" });
+    const reconciled = accept("reconcile", "disposition-reconcile");
+    if (reconciled.status !== "accepted") throw new Error("expected Accepted Report");
+    reconciledReportId = reconciled.reportId;
+    github.gateway.createTimeoutOnce = true;
+    await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "retried", reportId: reconciledReportId });
+    expect(await Bun.file(join(worktreePaths.at(-1)!, "app.ts")).exists()).toBeFalse();
+    await Bun.sleep(5);
+    await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "issue_created", reportId: reconciledReportId });
+    expect(await Bun.file(join(worktreePaths.at(-1)!, "app.ts")).exists()).toBeFalse();
+    github.gateway.existing = null;
+    accept("unknown duplicate", "disposition-unknown-duplicate");
+    await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "failed" });
+    expect(github.gateway.createdBodies).toHaveLength(1);
+  } finally {
+    runtime?.close(); console.error = originalError; if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  }
+  const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
+  expect(db.query("SELECT issue_number,marker FROM publications WHERE report_id=?").get(reconciledReportId)).toEqual({
+    issue_number: 1, marker: `slopline-report:${reconciledReportId}`,
+  });
+  expect(db.query("SELECT outcome FROM attempts ORDER BY started_at,report_id").all()).toEqual(expect.arrayContaining([
+    { outcome: "duplicate" }, { outcome: "spam" }, { outcome: "issue_created" }, { outcome: "failed" },
+  ]));
+  db.close();
 });
 
 test("routes rotating Intake Secrets into one sanitized global FIFO", async () => {
@@ -391,7 +510,7 @@ test("processes the global Project FIFO without exposing Intake Secrets downstre
     investigatedSources.push(await readFile(join(input.workspace.path, "README.md"), "utf8")); investigatedCommits.push(input.workspace.commit);
     worktreePaths.push(input.workspace.path);
     return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
-      analysis: "The report needs developer verification.", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.4 };
+      analysis: "The report needs developer verification.", sourceFindings: [], missingInformation: [], confidence: 0.4 };
   } };
   const github = new FakeGitHub(); const originalHome = process.env.HOME; process.env.HOME = home; let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   let reportIds: Array<string | null> = [];
@@ -462,7 +581,7 @@ test("investigates an explicitly configured Source branch instead of the reposit
   const investigator: Investigator = { investigate: async (input) => {
     investigatedContents = await readFile(join(input.workspace.path, "version.txt"), "utf8"); investigatedCommit = input.workspace.commit;
     return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
-      analysis: "The report needs developer verification.", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.4 };
+      analysis: "The report needs developer verification.", sourceFindings: [], missingInformation: [], confidence: 0.4 };
   } };
   const originalHome = process.env.HOME; process.env.HOME = home; let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   try {
@@ -511,7 +630,7 @@ test("permits only one active Investigation across Projects", async () => {
     else signalSecondStarted();
     active -= 1;
     return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
-      analysis: "The report needs developer verification.", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.4 };
+      analysis: "The report needs developer verification.", sourceFindings: [], missingInformation: [], confidence: 0.4 };
   } };
   const originalHome = process.env.HOME; process.env.HOME = home; let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined;
   try {
@@ -550,7 +669,7 @@ test("refreshes the startup-resolved Source branch on retry and preserves commit
     calls += 1; investigatedCommits.push(input.workspace.commit); worktreePaths.push(input.workspace.path);
     if (calls === 1) throw new Error("provider unavailable");
     return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
-      analysis: "The report needs developer verification.", evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.4 };
+      analysis: "The report needs developer verification.", sourceFindings: [], missingInformation: [], confidence: 0.4 };
   } };
   const logs: string[] = []; const originalLog = console.log; const originalError = console.error;
   console.log = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); }; console.error = (...args: unknown[]) => { logs.push(args.map(String).join(" ")); };
