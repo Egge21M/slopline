@@ -78,10 +78,9 @@ export class GitHubAppGateway implements GitHubGateway {
   async getIssue(number: number): Promise<IssueDetail | null> {
     try {
       const octokit = await this.client();
-      const [issue, comments] = await Promise.all([
-        octokit.rest.issues.get({ owner: this.repository.owner, repo: this.repository.name, issue_number: number }),
-        octokit.rest.issues.listComments({ owner: this.repository.owner, repo: this.repository.name, issue_number: number, per_page: 100 }),
-      ]);
+      const issue = await octokit.rest.issues.get({ owner: this.repository.owner, repo: this.repository.name, issue_number: number });
+      if (isPullRequestIssuePayload(issue.data)) return null;
+      const comments = await octokit.rest.issues.listComments({ owner: this.repository.owner, repo: this.repository.name, issue_number: number, per_page: 100 });
       return { number, title: issue.data.title, state: issue.data.state, labels: issue.data.labels.map((l) => typeof l === "string" ? l : l.name ?? ""), url: issue.data.html_url,
         body: issue.data.body ?? "", comments: comments.data.map((c) => ({ author: c.user?.login ?? "unknown", body: c.body ?? "", createdAt: c.created_at })) };
     } catch (error: any) { if (error?.status === 404) return null; throw error; }
@@ -119,7 +118,7 @@ export function renderIssue(report: BugReportV1, result: InvestigationResult, re
     const path = finding.path.split("/").map(encodeGitHubPathSegment).join("/");
     const lines = finding.startLine === undefined ? "" : `#L${finding.startLine}${finding.endLine === finding.startLine ? "" : `-L${finding.endLine}`}`;
     const url = `https://github.com/${encodeURIComponent(sourceRepository.owner)}/${encodeURIComponent(sourceRepository.name)}/blob/${encodeURIComponent(commit)}/${path}${lines}`;
-    return `- [${escapeMarkdownLabel(finding.path)}](${url}) — ${finding.observation}`;
+    return `- [${escapeMarkdownInline(finding.path)}](${url}) — ${escapeMarkdownInline(finding.observation)}`;
   });
   const findings = boundedFindingLines(findingLines);
   const missing = result.missingInformation.length ? result.missingInformation.map((item) => `- ${item}`).join("\n") : "- None identified";
@@ -134,7 +133,14 @@ export function renderIssue(report: BugReportV1, result: InvestigationResult, re
   return { title: result.title, body, labels: result.disposition === "needs-verification" ? ["needs-verification"] : [], marker };
 }
 
-function escapeMarkdownLabel(value: string): string { return value.replaceAll("\\", "\\\\").replaceAll("[", "\\[").replaceAll("]", "\\]"); }
+export function isPullRequestIssuePayload(value: unknown): boolean {
+  return typeof value === "object" && value !== null && "pull_request" in value;
+}
+const markdownPunctuation = new Set("!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~");
+function escapeMarkdownInline(value: string): string {
+  const singleLine = value.replaceAll("\r", "\\r").replaceAll("\n", "\\n");
+  return [...singleLine].map((character) => markdownPunctuation.has(character) ? `\\${character}` : character).join("");
+}
 function encodeGitHubPathSegment(value: string): string {
   return encodeURIComponent(value).replace(/[!'()*]/g, (character) => `%${character.charCodeAt(0).toString(16).toUpperCase()}`);
 }

@@ -130,6 +130,9 @@ export class SourceTools {
       if (path !== finding.path || !file || !(await this.isAccessible(path))) {
         throw new SloplineError("Source Finding path is not an accessible regular tracked file at the selected commit", "terminal");
       }
+      if (file.size > this.limits.maxFileBytes) {
+        throw new SloplineError("Source Finding file exceeds the validation limit", "terminal");
+      }
       const hasStart = finding.startLine !== undefined; const hasEnd = finding.endLine !== undefined;
       if (hasStart !== hasEnd || (hasStart && finding.endLine! < finding.startLine!)) {
         throw new SloplineError("Source Finding line range is invalid", "terminal");
