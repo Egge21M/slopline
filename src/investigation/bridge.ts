@@ -4,7 +4,7 @@ import type { GitHubGateway } from "../github/github-gateway.ts";
 import type { BugReportV1 } from "../inbox/report-schema.ts";
 import { Logger, type LogFields } from "../logging/logger.ts";
 import { asError } from "../shared/errors.ts";
-import { investigationValidationIssues, validateInvestigationResult, type InvestigationResult } from "./result-schema.ts";
+import { investigationValidationIssues, validateInvestigationAgainstSource, type InvestigationResult } from "./result-schema.ts";
 import type { SourceTools } from "./source-tools.ts";
 import { summarizeInvestigationToolArguments } from "./tool-summary.ts";
 
@@ -77,7 +77,7 @@ export class InvestigationBridge {
     }
     if (request.method === "submit_investigation") {
       if (this.result) throw new Error("An investigation result has already been submitted");
-      this.result = validateInvestigationResult(request.args.result); return { accepted: true };
+      this.result = await validateInvestigationAgainstSource(request.args.result, this.source); return { accepted: true };
     }
     throw new Error(`Unknown bridge method ${request.method}`);
   }
@@ -89,8 +89,7 @@ function summarizeRequest(request: Request): LogFields {
   const result = request.args.result && typeof request.args.result === "object" ? request.args.result as Record<string, unknown> : {};
   return {
     ...summary,
-    evidenceCount: Array.isArray(result.evidence) ? result.evidence.length : undefined,
-    suspectedLocationCount: Array.isArray(result.suspectedLocations) ? result.suspectedLocations.length : undefined,
+    sourceFindingCount: Array.isArray(result.sourceFindings) ? result.sourceFindings.length : undefined,
     missingInformationCount: Array.isArray(result.missingInformation) ? result.missingInformation.length : undefined,
   };
 }

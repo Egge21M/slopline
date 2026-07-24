@@ -1,6 +1,8 @@
 import type { SloplineConfig } from "../app/config.ts";
 import { issueMarker, renderIssue, type GitHubGateway } from "../github/github-gateway.ts";
 import type { Investigator } from "../investigation/pi-investigator.ts";
+import { validateInvestigationAgainstSource } from "../investigation/result-schema.ts";
+import { SourceTools } from "../investigation/source-tools.ts";
 import type { Logger } from "../logging/logger.ts";
 import type { ProjectWorkspaceCatalog } from "../repository/workspace.ts";
 import { asError, isRetryable, SloplineError } from "../shared/errors.ts";
@@ -38,10 +40,11 @@ export class TriagePipeline {
         selectedCommit = commit; this.store.recordAttemptCommit(report.id, report.attempt, commit);
       }, async (workspace) => {
       this.logger.log("debug", "triage.workspace_prepared", correlated());
-      const result = await this.investigator.investigate({ projectId: report.projectId,
+      const investigation = await this.investigator.investigate({ projectId: report.projectId,
         sourceRepository: resolvedSourceRepository, reportId: report.id, report: report.report, workspace });
+      const result = await validateInvestigationAgainstSource(investigation, () => SourceTools.create(workspace.path, workspace.commit));
       this.logger.log("debug", "triage.investigation_completed", correlated({ disposition: result.disposition,
-        confidence: result.confidence, evidenceCount: result.evidence.length, suspectedLocationCount: result.suspectedLocations.length,
+        confidence: result.confidence, sourceFindingCount: result.sourceFindings.length,
         missingInformationCount: result.missingInformation.length }));
       if (result.disposition === "duplicate") {
         if (!result.duplicateIssueNumber || !(await this.github.getIssue(result.duplicateIssueNumber))) throw new SloplineError("Pi referenced a duplicate issue that does not exist", "terminal");
@@ -53,7 +56,7 @@ export class TriagePipeline {
         this.store.completeSuppressed(report, result); this.finished("suppressed", correlated(), started);
         return { status: "suppressed", reportId: report.id };
       }
-      const rendered = renderIssue(report.report, result, report.id, workspace.commit);
+      const rendered = renderIssue(report.report, result, report.id, workspace.commit, project.source);
       this.logger.log("debug", "triage.issue_rendered", correlated({ disposition: result.disposition,
         bodyBytes: Buffer.byteLength(rendered.body), labels: rendered.labels }));
       const existing = await this.github.findByMarker(rendered.marker);

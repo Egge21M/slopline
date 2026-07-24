@@ -119,3 +119,25 @@ test("reads an empty regular tracked source file", async () => {
     path: "empty.txt", startLine: 1, endLine: 0, totalLines: 0, content: "", truncated: false,
   });
 });
+
+test("validates Source Findings against the selected commit", async () => {
+  const { root } = await fixture();
+  await writeFile(join(root, "large.txt"), "large finding content\n".repeat(10)); await git(["add", "large.txt"], root);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "large finding fixture"], root);
+  const commit = await git(["rev-parse", "HEAD"], root);
+  await writeFile(join(root, "src/app.ts"), "changed after selection\n");
+  await writeFile(join(root, "src/untracked.ts"), "not in the selected commit\n");
+  const source = await SourceTools.create(root, commit, {
+    maxListEntries: 10, maxSearchMatches: 10, maxReadLines: 10, maxFileBytes: 100, maxOutputBytes: 1_000,
+  });
+
+  await expect(source.validateFindings([
+    { path: "src/app.ts", observation: "The selected blob contains the matching branch.", startLine: 2, endLine: 3 },
+  ])).resolves.toBeUndefined();
+  await expect(source.validateFindings([
+    { path: "src/untracked.ts", observation: "This file is outside the selected commit." },
+  ])).rejects.toThrow("Source Finding path is not an accessible regular tracked file at the selected commit");
+  await expect(source.validateFindings([
+    { path: "large.txt", observation: "This file exceeds bounded source access.", startLine: 1, endLine: 1 },
+  ])).rejects.toThrow("Source Finding file exceeds the validation limit");
+});
