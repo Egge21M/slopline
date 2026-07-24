@@ -9,7 +9,7 @@ export interface RepositoryWorkspace {
   withPreparedWorkspace<T>(reportId: string, attempt: number, onCommitSelected: (commit: string) => void | Promise<void>,
     operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T>;
 }
-export interface ProjectWorkspace {
+export interface ProjectRepositoryResources {
   projectId: string;
   source: Pick<RepositoryConfig, "owner" | "name">;
   issues: Pick<RepositoryConfig, "owner" | "name">;
@@ -17,10 +17,10 @@ export interface ProjectWorkspace {
   workspace: RepositoryWorkspace;
 }
 
-export class ProjectWorkspaceCatalog {
-  private readonly byProject: Map<string, ProjectWorkspace>;
-  constructor(workspaces: ProjectWorkspace[]) { this.byProject = new Map(workspaces.map((entry) => [entry.projectId, entry])); }
-  forProject(projectId: string): ProjectWorkspace {
+export class ProjectRepositoryCatalog {
+  private readonly byProject: Map<string, ProjectRepositoryResources>;
+  constructor(resources: ProjectRepositoryResources[]) { this.byProject = new Map(resources.map((entry) => [entry.projectId, entry])); }
+  forProject(projectId: string): ProjectRepositoryResources {
     const workspace = this.byProject.get(projectId);
     if (!workspace) throw new SloplineError(`No Source Repository workspace configured for Project ${projectId}`, "terminal");
     return workspace;

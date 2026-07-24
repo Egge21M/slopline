@@ -48,7 +48,8 @@ export class InvestigationBridge {
       this.logger.log("debug", "pi.bridge_completed", { ...this.context, method: request.method,
         ...(repositoryRole ? { repositoryRole } : {}) });
     } catch (error) {
-      const fields: LogFields = { ...this.context, method: request?.method ?? "unknown", error: asError(error) };
+      const method = request?.method ?? "unknown"; const repositoryRole = repositoryRoleFor(method);
+      const fields: LogFields = { ...this.context, method, ...(repositoryRole ? { repositoryRole } : {}), error: asError(error) };
       if (request?.method === "submit_investigation") fields.validationIssues = investigationValidationIssues(request.args.result);
       this.logger.log("debug", "pi.bridge_failed", fields);
       response = { id: request?.id ?? "unknown", error: error instanceof Error ? error.message : String(error) };

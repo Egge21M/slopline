@@ -7,7 +7,7 @@ import { PiInvestigator, type Investigator } from "../investigation/pi-investiga
 import { Logger } from "../logging/logger.ts";
 import { identityFromSecret } from "../nostr/identity.ts";
 import { NostrTransport } from "../nostr/transport.ts";
-import { GitRepositoryWorkspace, ProjectWorkspaceCatalog } from "../repository/workspace.ts";
+import { GitRepositoryWorkspace, ProjectRepositoryCatalog } from "../repository/workspace.ts";
 import { ExponentialBackoff, systemClock } from "../shared/time.ts";
 import { ReportStore } from "../storage/report-store.ts";
 import { TriagePipeline } from "../triage/pipeline.ts";
@@ -42,7 +42,7 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
     }
     store.bindProjects(projects);
     const inbox = new ReportInbox(store, config.reports, projects, logger); nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
-    const workspaces = new ProjectWorkspaceCatalog(projects.map((configuredProject) => ({
+    const repositories = new ProjectRepositoryCatalog(projects.map((configuredProject) => ({
       projectId: configuredProject.id,
       source: configuredProject.source,
       issues: configuredProject.issues,
@@ -52,7 +52,7 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
     })));
     const investigator = dependencies.investigator ?? new PiInvestigator(config, logger);
     const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;
-    const pipeline = new TriagePipeline(store, workspaces, investigator, config,
+    const pipeline = new TriagePipeline(store, repositories, investigator, config,
       new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, piVersion);
     let processingTail = Promise.resolve();
     const processNextReport = async () => {

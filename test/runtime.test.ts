@@ -657,7 +657,8 @@ test("confines split-Project issue operations and publication audits to the reso
       ? { ...common, disposition: "duplicate" as const, duplicateIssueNumber: 17, duplicateRationale: "Same failure." }
       : { ...common, disposition: "needs-verification" as const };
   } };
-  const originalHome = process.env.HOME; process.env.HOME = home;
+  const errorLogs: string[] = []; const originalHome = process.env.HOME; const originalError = console.error;
+  process.env.HOME = home; console.error = (...values: unknown[]) => { errorLogs.push(values.map(String).join(" ")); };
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined; let splitReportId = ""; let unifiedReportId = "";
   try {
     runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test" });
@@ -680,7 +681,7 @@ test("confines split-Project issue operations and publication audits to the reso
     unifiedReportId = unifiedAccepted.reportId;
     expect(await runtime.processNextReport()).toMatchObject({ status: "issue_created", reportId: unifiedReportId });
   } finally {
-    runtime?.close(); if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+    runtime?.close(); console.error = originalError; if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
   }
 
   const byRepository = (name: string) => github.operations.filter((operation) => operation.repository.name === name);
@@ -697,6 +698,9 @@ test("confines split-Project issue operations and publication audits to the reso
   expect(splitCreation.labels).toEqual(["needs-verification"]);
   expect(splitCreation.body).toContain(`/example/public-source/blob/${await git(["rev-parse", "HEAD"], splitSource)}/app.ts#L1`);
   expect(github.operations.some((operation) => operation.repository.name === "public-source" && operation.operation !== "installationToken")).toBeFalse();
+  expect(errorLogs.map((line) => JSON.parse(line)).find((record) => record.event === "triage.retry_scheduled")).toMatchObject({
+    projectId: "split-app", repositoryRole: "issue", issueRepository: "example/private-issues",
+  });
   const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
   expect(db.query(`SELECT report_id,project_id,issue_owner,issue_name,successful_attempt FROM publications ORDER BY rowid`).all()).toEqual([
     { report_id: splitReportId, project_id: "split-app", issue_owner: "example", issue_name: "private-issues", successful_attempt: 2 },
