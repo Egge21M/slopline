@@ -41,18 +41,18 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
       });
     }
     store.bindProjects(projects);
-    const project = projects[0]!;
-    const github = githubRuntime.forRepository(project.issues);
     const inbox = new ReportInbox(store, config.reports, projects, logger); nostr = new NostrTransport(config.relays, identity, store, inbox, logger);
     const workspaces = new ProjectWorkspaceCatalog(projects.map((configuredProject) => ({
       projectId: configuredProject.id,
       source: configuredProject.source,
-      workspace: new GitRepositoryWorkspace(join(config.investigationRoot, configuredProject.id), githubRuntime.forRepository(configuredProject.source),
-        configuredProject.source),
+      issues: configuredProject.issues,
+      issueGateway: githubRuntime.forRepository(configuredProject.issues),
+      workspace: new GitRepositoryWorkspace(join(config.investigationRoot, configuredProject.id),
+        githubRuntime.forRepository(configuredProject.source), configuredProject.source),
     })));
-    const investigator = dependencies.investigator ?? new PiInvestigator(config, github, logger);
+    const investigator = dependencies.investigator ?? new PiInvestigator(config, logger);
     const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;
-    const pipeline = new TriagePipeline(store, workspaces, investigator, github, config,
+    const pipeline = new TriagePipeline(store, workspaces, investigator, config,
       new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, piVersion);
     let processingTail = Promise.resolve();
     const processNextReport = async () => {

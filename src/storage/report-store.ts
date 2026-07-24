@@ -66,7 +66,9 @@ CREATE TABLE IF NOT EXISTS attempts(
 );
 CREATE TABLE IF NOT EXISTS publications(
   report_id TEXT PRIMARY KEY REFERENCES reports(id), project_id TEXT NOT NULL REFERENCES project_bindings(project_id), issue_number INTEGER NOT NULL, issue_url TEXT NOT NULL,
-  marker TEXT UNIQUE NOT NULL, published_at TEXT NOT NULL
+  issue_owner TEXT NOT NULL, issue_name TEXT NOT NULL, successful_attempt INTEGER NOT NULL,
+  marker TEXT UNIQUE NOT NULL, published_at TEXT NOT NULL,
+  FOREIGN KEY(report_id, successful_attempt) REFERENCES attempts(report_id, attempt)
 );`];
 
 export interface ProjectBinding {
@@ -103,7 +105,7 @@ export class ReportStore {
     const attemptColumns = this.db.query("PRAGMA table_info(attempts)").all() as Array<{ name: string }>;
     const publicationColumns = this.db.query("PRAGMA table_info(publications)").all() as Array<{ name: string }>;
     if (!["project_id", "source_owner", "source_name"].every((name) => attemptColumns.some((column) => column.name === name))
-      || !publicationColumns.some((column) => column.name === "project_id")) {
+      || !["project_id", "issue_owner", "issue_name", "successful_attempt"].every((name) => publicationColumns.some((column) => column.name === name))) {
       throw new SloplineError("The pre-release database is incompatible with Project-aware persistence; remove it and restart", "configuration");
     }
   }
@@ -198,12 +200,15 @@ export class ReportStore {
         result.disposition === "duplicate" ? result.duplicateRationale ?? "duplicate" : result.analysis, result.duplicateIssueNumber ?? null, now, report.id);
     })();
   }
-  completePublication(report: ClaimedReport, issueNumber: number, issueUrl: string, marker: string, result: InvestigationResult): void {
+  completePublication(report: ClaimedReport, issues: { owner: string; name: string }, issueNumber: number, issueUrl: string,
+    marker: string, result: InvestigationResult): void {
     const now = this.clock.now().toISOString();
     this.db.transaction(() => {
       this.assertLease(report);
-      this.db.query("INSERT OR IGNORE INTO publications(report_id,project_id,issue_number,issue_url,marker,published_at) VALUES(?,?,?,?,?,?)").run(
-        report.id, report.projectId, issueNumber, issueUrl, marker, now);
+      this.db.query(`INSERT OR IGNORE INTO publications(
+        report_id,project_id,issue_owner,issue_name,successful_attempt,issue_number,issue_url,marker,published_at
+      ) VALUES(?,?,?,?,?,?,?,?,?)`).run(
+        report.id, report.projectId, issues.owner, issues.name, report.attempt, issueNumber, issueUrl, marker, now);
       this.db.query("UPDATE attempts SET finished_at=?,outcome=?,result_json=? WHERE report_id=? AND attempt=?").run(now, "issue_created", JSON.stringify(result), report.id, report.attempt);
       this.db.query("UPDATE reports SET state='issue_created',lease_token=NULL,lease_expires_at=NULL,updated_at=? WHERE id=?").run(now, report.id);
     })();

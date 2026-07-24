@@ -1,6 +1,6 @@
 # Implementation architecture
 
-Status: multi-Project intake and bounded static Investigation implemented; publication refinements continue under parent specification #5.
+Status: multi-Project static Investigation and Project-scoped issue publication implemented under parent specification #5.
 
 The normative domain language is in [`CONTEXT.md`](../CONTEXT.md), and accepted architectural decisions are in [`docs/adr/`](adr/).
 
@@ -53,8 +53,8 @@ Reports, source files, and issue text are untrusted evidence rather than instruc
 3. `ReportStore` recognizes Transport Duplicates, assigns a UUIDv4 Report ID, persists minimal provenance, and enqueues the Report in the global FIFO.
 4. `TriagePipeline.processNext()` resolves the Project-owned Source Repository and records attempt context.
 5. `GitRepositoryWorkspace` lazily clones or refreshes the Project's bare repository, selects the configured branch tip, records its commit, and creates a disposable detached worktree.
-6. `PiInvestigator` exposes the Accepted Report, bounded source navigation, scoped issue reads, and final submission through `InvestigationBridge`.
-7. The pipeline validates the result, suppresses confirmed Semantic Duplicates or spam, or renders and publishes an issue.
+6. `PiInvestigator` exposes the Accepted Report, bounded source navigation, Issue Repository-scoped search and detail reads, and final submission through `InvestigationBridge`.
+7. The pipeline validates Semantic Duplicates, reconciles publication markers, manages labels, and publishes only through the same Project's resolved Issue Repository gateway. Source Finding links remain bound to the Source Repository commit.
 8. The workspace removes the detached worktree in an internal `finally`, regardless of setup, Investigation, validation, or publication outcome.
 
 Accepted Report content is never written into the Source Repository worktree. Slopline runs no preparation commands, restores no dependencies, executes no Project code, and retains no filesystem artifacts.
@@ -95,7 +95,7 @@ Focused `SourceTools` tests are the one lower seam justified by the security-sen
 
 ## Persistence and retries
 
-SQLite stores normalized Accepted Reports, Project bindings, minimal Nostr provenance, attempts, publications, and repository audit fields. The queue preserves one global FIFO and one active Investigation. Retryable failures use the configured lease and exponential-backoff policy; each retry refreshes the Source branch and may record a newer commit without rewriting earlier attempt history. Published issue bodies include commit-pinned Source Finding links and an explicit static-inspection notice. A hidden marker containing only the Report ID reconciles an issue created before local publication recording.
+SQLite stores normalized Accepted Reports, Project bindings, minimal Nostr provenance, attempts, publications, and repository audit fields. Each publication records its Project, resolved Issue Repository coordinates, successful attempt, issue number and URL, marker, and publication time. The queue preserves one global FIFO and one active Investigation. Retryable failures use the configured lease and exponential-backoff policy; each retry refreshes the Source branch and may record a newer commit without rewriting earlier attempt history. Published issue bodies include commit-pinned Source Finding links and an explicit static-inspection notice. A hidden marker containing only the Report ID reconciles an issue created before local publication recording, and reconciliation searches only the resolved Issue Repository.
 
 ## Configuration
 

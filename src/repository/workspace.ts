@@ -12,6 +12,8 @@ export interface RepositoryWorkspace {
 export interface ProjectWorkspace {
   projectId: string;
   source: Pick<RepositoryConfig, "owner" | "name">;
+  issues: Pick<RepositoryConfig, "owner" | "name">;
+  issueGateway: GitHubGateway;
   workspace: RepositoryWorkspace;
 }
 

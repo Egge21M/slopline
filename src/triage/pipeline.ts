@@ -1,5 +1,5 @@
 import type { SloplineConfig } from "../app/config.ts";
-import { issueMarker, renderIssue, type GitHubGateway } from "../github/github-gateway.ts";
+import { renderIssue } from "../github/github-gateway.ts";
 import type { Investigator } from "../investigation/pi-investigator.ts";
 import { validateInvestigationAgainstSource } from "../investigation/result-schema.ts";
 import { SourceTools } from "../investigation/source-tools.ts";
@@ -13,7 +13,7 @@ export type ProcessOutcome = { status: "idle" } | { status: "issue_created" | "s
 
 export class TriagePipeline {
   constructor(private readonly store: ReportStore, private readonly workspaces: ProjectWorkspaceCatalog, private readonly investigator: Investigator,
-    private readonly github: GitHubGateway, private readonly config: SloplineConfig, private readonly backoff: BackoffPolicy,
+    private readonly config: SloplineConfig, private readonly backoff: BackoffPolicy,
     private readonly clock: Clock, private readonly logger: Logger, private readonly piVersion: string) {}
 
   async processNext(): Promise<ProcessOutcome> {
@@ -31,6 +31,7 @@ export class TriagePipeline {
     try {
       const project = this.workspaces.forProject(report.projectId);
       const resolvedSourceRepository = `${project.source.owner}/${project.source.name}`;
+      const resolvedIssueRepository = `${project.issues.owner}/${project.issues.name}`;
       sourceRepository = resolvedSourceRepository;
       this.logger.log("info", "triage.started", correlated({ provider: this.config.pi.provider, model: this.config.pi.model }));
       const attempt = { reportId: report.id, attempt: report.attempt, projectId: report.projectId, source: project.source,
@@ -39,15 +40,18 @@ export class TriagePipeline {
       return await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
         selectedCommit = commit; this.store.recordAttemptCommit(report.id, report.attempt, commit);
       }, async (workspace) => {
-      this.logger.log("debug", "triage.workspace_prepared", correlated());
+      this.logger.log("debug", "triage.workspace_prepared", correlated({ repositoryRole: "source" }));
       const investigation = await this.investigator.investigate({ projectId: report.projectId,
-        sourceRepository: resolvedSourceRepository, reportId: report.id, report: report.report, workspace });
+        sourceRepository: resolvedSourceRepository, issueRepository: resolvedIssueRepository, issueGateway: project.issueGateway,
+        reportId: report.id, report: report.report, workspace });
       const result = await validateInvestigationAgainstSource(investigation, () => SourceTools.create(workspace.path, workspace.commit));
       this.logger.log("debug", "triage.investigation_completed", correlated({ disposition: result.disposition,
         confidence: result.confidence, sourceFindingCount: result.sourceFindings.length,
         missingInformationCount: result.missingInformation.length }));
       if (result.disposition === "duplicate") {
-        if (!result.duplicateIssueNumber || !(await this.github.getIssue(result.duplicateIssueNumber))) throw new SloplineError("Pi referenced a duplicate issue that does not exist", "terminal");
+        if (!result.duplicateIssueNumber || !(await project.issueGateway.getIssue(result.duplicateIssueNumber))) throw new SloplineError("Pi referenced a duplicate issue that does not exist", "terminal");
+        this.logger.log("debug", "triage.duplicate_validated", correlated({ repositoryRole: "issue",
+          issueRepository: resolvedIssueRepository, issueNumber: result.duplicateIssueNumber }));
         this.store.completeSuppressed(report, result);
         this.finished("suppressed", correlated(), started);
         return { status: "suppressed", reportId: report.id };
@@ -59,14 +63,15 @@ export class TriagePipeline {
       const rendered = renderIssue(report.report, result, report.id, workspace.commit, project.source);
       this.logger.log("debug", "triage.issue_rendered", correlated({ disposition: result.disposition,
         bodyBytes: Buffer.byteLength(rendered.body), labels: rendered.labels }));
-      const existing = await this.github.findByMarker(rendered.marker);
-      this.logger.log("debug", "triage.issue_lookup_completed", correlated({ existingIssueNumber: existing?.number }));
-      if (!existing) this.logger.log("debug", "triage.issue_publish_started", correlated());
-      const published = existing ?? await this.github.createIssue(rendered.title, rendered.body, rendered.labels);
+      const issueContext = { repositoryRole: "issue", issueRepository: resolvedIssueRepository };
+      const existing = await project.issueGateway.findByMarker(rendered.marker);
+      this.logger.log("debug", "triage.issue_lookup_completed", correlated({ ...issueContext, existingIssueNumber: existing?.number }));
+      if (!existing) this.logger.log("debug", "triage.issue_publish_started", correlated(issueContext));
+      const published = existing ?? await project.issueGateway.createIssue(rendered.title, rendered.body, rendered.labels);
       this.logger.log("debug", existing ? "triage.issue_reconciled" : "triage.issue_published", correlated({
-        issueNumber: published.number, issueUrl: published.url }));
-      this.store.completePublication(report, published.number, published.url, rendered.marker, result);
-      this.logger.log("debug", "triage.publication_recorded", correlated({ issueNumber: published.number }));
+        ...issueContext, issueNumber: published.number, issueUrl: published.url }));
+      this.store.completePublication(report, project.issues, published.number, published.url, rendered.marker, result);
+      this.logger.log("debug", "triage.publication_recorded", correlated({ ...issueContext, issueNumber: published.number }));
       this.finished("issue_created", correlated(), started, { issueNumber: published.number, reconciled: Boolean(existing) });
       return { status: "issue_created", reportId: report.id };
       });

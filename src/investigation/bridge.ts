@@ -41,9 +41,12 @@ export class InvestigationBridge {
     let response: Response; let request: Request | undefined;
     try {
       request = JSON.parse(line) as Request;
-      this.logger.log("debug", "pi.bridge_request", { ...this.context, method: request.method, ...summarizeRequest(request) });
+      const repositoryRole = repositoryRoleFor(request.method);
+      this.logger.log("debug", "pi.bridge_request", { ...this.context, method: request.method,
+        ...(repositoryRole ? { repositoryRole } : {}), ...summarizeRequest(request) });
       response = { id: request.id, result: await this.dispatch(request) };
-      this.logger.log("debug", "pi.bridge_completed", { ...this.context, method: request.method });
+      this.logger.log("debug", "pi.bridge_completed", { ...this.context, method: request.method,
+        ...(repositoryRole ? { repositoryRole } : {}) });
     } catch (error) {
       const fields: LogFields = { ...this.context, method: request?.method ?? "unknown", error: asError(error) };
       if (request?.method === "submit_investigation") fields.validationIssues = investigationValidationIssues(request.args.result);
@@ -96,3 +99,8 @@ function summarizeRequest(request: Request): LogFields {
 
 function optionalString(value: unknown): string | undefined { return typeof value === "string" ? value : undefined; }
 function optionalNumber(value: unknown): number | undefined { return typeof value === "number" ? value : undefined; }
+function repositoryRoleFor(method: string): "source" | "issue" | undefined {
+  if (["list_source", "search_source", "read_source"].includes(method)) return "source";
+  if (["search_issues", "get_issue"].includes(method)) return "issue";
+  return undefined;
+}

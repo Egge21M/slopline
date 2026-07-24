@@ -55,8 +55,9 @@ setTimeout(() => process.exit(2), 5000);
     projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 1, branch: "main" } }],
     reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, logLevel: "error",
   };
-  const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, github, logger);
-  const received = await investigator.investigate({ projectId: "project", sourceRepository: "owner/source", reportId: "report",
+  const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, logger);
+  const received = await investigator.investigate({ projectId: "project", sourceRepository: "owner/source",
+    issueRepository: "owner/issues", issueGateway: github, reportId: "report",
     report: { schema: "slopline.report.v1", summary: "Broken", description: "Details" },
     workspace: { path: workspace, commit, reportId: "report", attempt: 1 } });
   expect(received).toEqual(result); expect(await Bun.file(join(investigationRoot, "runtime", "report-1")).exists()).toBeFalse();
@@ -65,7 +66,8 @@ setTimeout(() => process.exit(2), 5000);
   expect(logger.records.find((record) => record.event === "pi.rpc_event" && record.fields.rpcEvent === "agent_settled")).toBeDefined();
   const completed = logger.records.find((record) => record.event === "pi.completed");
   expect(completed?.fields.disposition).toBe("create");
-  expect(completed?.fields).toMatchObject({ projectId: "project", sourceRepository: "owner/source", reportId: "report", attempt: 1, commit });
+  expect(completed?.fields).toMatchObject({ projectId: "project", sourceRepository: "owner/source", issueRepository: "owner/issues",
+    reportId: "report", attempt: 1, commit });
 });
 
 test("Pi adapter never exposes stderr contents through logs or retry errors", async () => {
@@ -96,10 +98,11 @@ process.stdin.once("data", () => {
     projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 1, branch: "main" } }],
     reports: { maxBytes: 1_000, senderPerHour: 10, globalPerHour: 10 }, logLevel: "error",
   };
-  const logger = new CapturingLogger("debug"); const investigator = new PiInvestigator(config, {} as GitHubGateway, logger);
+  const logger = new CapturingLogger("debug"); const github = {} as GitHubGateway; const investigator = new PiInvestigator(config, logger);
   let failure: Error | undefined;
   try {
-    await investigator.investigate({ projectId: "project", sourceRepository: "owner/source", reportId: "report",
+    await investigator.investigate({ projectId: "project", sourceRepository: "owner/source",
+      issueRepository: "owner/issues", issueGateway: github, reportId: "report",
       report: { schema: "slopline.report.v1", summary: "Broken", description: reportMarker },
       workspace: { path: workspace, commit, reportId: "report", attempt: 1 } });
   } catch (error) { failure = error as Error; }

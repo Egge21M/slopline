@@ -70,8 +70,7 @@ export class GitHubAppGateway implements GitHubGateway {
   private async client(): Promise<Octokit> { return new Octokit({ auth: await this.installationToken() }); }
   async validateAccess(): Promise<void> { await (await this.client()).rest.repos.get({ owner: this.repository.owner, repo: this.repository.name }); }
   async searchIssues(query: string, state: "open" | "closed" | "all" = "all"): Promise<IssueSummary[]> {
-    if (/\b(repo|org|user):|\bis:pr\b|\bOR\b/i.test(query)) throw new SloplineError("Issue search cannot override the configured repository or resource type", "validation");
-    const q = `${query.slice(0, 1_000)} repo:${this.repository.owner}/${this.repository.name} is:issue${state === "all" ? "" : ` is:${state}`}`;
+    const q = buildIssueSearchQuery(this.repository, query, state);
     const response = await (await this.client()).rest.search.issuesAndPullRequests({ q, per_page: 20 });
     return response.data.items.filter((item) => !("pull_request" in item)).map((item) => ({ number: item.number, title: item.title, state: item.state, labels: item.labels.map((l) => typeof l === "string" ? l : l.name ?? ""), url: item.html_url }));
   }
@@ -106,6 +105,17 @@ export class GitHubAppGateway implements GitHubGateway {
     const response = await octokit.rest.issues.create({ owner: this.repository.owner, repo: this.repository.name, title: title.slice(0, 256), body, labels });
     return { number: response.data.number, url: response.data.html_url };
   }
+}
+
+export function buildIssueSearchQuery(repository: Pick<RepositoryConfig, "owner" | "name">, query: string,
+  state: "open" | "closed" | "all" = "all"): string {
+  if (!["open", "closed", "all"].includes(state)) {
+    throw new SloplineError("Issue search state must be open, closed, or all", "validation");
+  }
+  if (/\b(repo|org|user):|\b(?:is|type):(pr|pull-request)\b|\bOR\b/i.test(query)) {
+    throw new SloplineError("Issue search cannot override the configured repository or resource type", "validation");
+  }
+  return `${query.slice(0, 1_000)} repo:${repository.owner}/${repository.name} is:issue${state === "all" ? "" : ` is:${state}`}`;
 }
 
 export function issueMarker(reportId: string): string { return `slopline-report:${reportId}`; }
