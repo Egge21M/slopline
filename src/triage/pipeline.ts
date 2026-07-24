@@ -33,13 +33,14 @@ export class TriagePipeline {
       const project = this.repositories.forProject(report.projectId);
       const resolvedSourceRepository = `${project.source.owner}/${project.source.name}`;
       const resolvedIssueRepository = `${project.issues.owner}/${project.issues.name}`;
+      const sourceContext = { repositoryRole: "source" as const };
       const issueContext = { repositoryRole: "issue" as const, issueRepository: resolvedIssueRepository };
       sourceRepository = resolvedSourceRepository;
       this.logger.log("info", "triage.started", correlated({ provider: this.config.pi.provider, model: this.config.pi.model }));
       const attempt = { reportId: report.id, attempt: report.attempt, projectId: report.projectId, source: project.source,
         provider: this.config.pi.provider, model: this.config.pi.model, piVersion: this.piVersion };
       this.store.recordAttemptContext(attempt);
-      activeRepositoryContext = { repositoryRole: "source" };
+      activeRepositoryContext = sourceContext;
       const outcome: ProcessOutcome = await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
         selectedCommit = commit; this.store.recordAttemptCommit(report.id, report.attempt, commit);
       }, async (workspace) => {
@@ -48,7 +49,7 @@ export class TriagePipeline {
       const investigation = await this.investigator.investigate({ projectId: report.projectId,
         sourceRepository: resolvedSourceRepository, issueRepository: resolvedIssueRepository, issueGateway: project.issueGateway,
         reportId: report.id, report: report.report, workspace });
-      activeRepositoryContext = { repositoryRole: "source" };
+      activeRepositoryContext = sourceContext;
       const result = await validateInvestigationAgainstSource(investigation, () => SourceTools.create(workspace.path, workspace.commit));
       activeRepositoryContext = undefined;
       this.logger.log("debug", "triage.investigation_completed", correlated({ disposition: result.disposition,
@@ -61,12 +62,12 @@ export class TriagePipeline {
         activeRepositoryContext = undefined;
         this.store.completeSuppressed(report, result);
         this.finished("suppressed", correlated(), started);
-        activeRepositoryContext = { repositoryRole: "source" };
+        activeRepositoryContext = sourceContext;
         return { status: "suppressed", reportId: report.id };
       }
       if (result.disposition === "spam") {
         this.store.completeSuppressed(report, result); this.finished("suppressed", correlated(), started);
-        activeRepositoryContext = { repositoryRole: "source" };
+        activeRepositoryContext = sourceContext;
         return { status: "suppressed", reportId: report.id };
       }
       const rendered = renderIssue(report.report, result, report.id, workspace.commit, project.source);
@@ -83,7 +84,7 @@ export class TriagePipeline {
       this.store.completePublication(report, project.issues, published.number, published.url, rendered.marker, result);
       this.logger.log("debug", "triage.publication_recorded", correlated({ ...issueContext, issueNumber: published.number }));
       this.finished("issue_created", correlated(), started, { issueNumber: published.number, reconciled: Boolean(existing) });
-      activeRepositoryContext = { repositoryRole: "source" };
+      activeRepositoryContext = sourceContext;
       return { status: "issue_created", reportId: report.id };
       });
       activeRepositoryContext = undefined;
