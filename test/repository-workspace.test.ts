@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { GitHubGateway, IssueDetail, IssueSummary, PublishedIssue } from "../src/github/github-gateway.ts";
 import { GitRepositoryWorkspace } from "../src/repository/workspace.ts";
+import { git } from "./support/git.ts";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -17,14 +18,7 @@ class FakeGitHub implements GitHubGateway {
   async createIssue(): Promise<PublishedIssue> { throw new Error("not used"); }
 }
 
-async function git(args: string[], cwd: string): Promise<string> {
-  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (exitCode !== 0) throw new Error(`git ${args[0]} failed: ${stderr}`);
-  return stdout.trim();
-}
-
-test("removes a detached worktree when workspace setup fails", async () => {
+test("keeps Accepted Reports out of worktrees and cleans up after Investigation failure", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-workspace-failure-")); roots.push(root);
   const home = join(root, "home"); const source = join(root, "source"); await mkdir(home); await mkdir(source);
   await git(["init", "--initial-branch=main"], source); await writeFile(join(source, "README.md"), "# fixture\n"); await git(["add", "README.md"], source);
@@ -33,12 +27,14 @@ test("removes a detached worktree when workspace setup fails", async () => {
   const workspaceRoot = join(root, "investigations/project"); const reportId = "00000000-0000-4000-8000-000000000001";
   const workspace = new GitRepositoryWorkspace(workspaceRoot, new FakeGitHub(), {
     owner: "example", name: "source", installationId: 1, branch: "main",
-  }, ["exit 9"]);
+  });
   const originalHome = process.env.HOME; process.env.HOME = home;
   let selectedCommit = "";
   try {
-    await expect(workspace.withPreparedWorkspace(reportId, 1, { schema: "slopline.report.v1", summary: "Broken", description: "Details" },
-      (commit) => { selectedCommit = commit; }, async () => undefined)).rejects.toThrow("bash failed");
+    await expect(workspace.withPreparedWorkspace(reportId, 1, (commit) => { selectedCommit = commit; }, async (prepared) => {
+      expect(await Bun.file(join(prepared.path, ".slopline/report.json")).exists()).toBeFalse();
+      throw new Error("Investigation failed");
+    })).rejects.toThrow("Investigation failed");
   } finally {
     if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
   }

@@ -59,8 +59,6 @@ export interface SloplineConfig extends Omit<ParsedConfigFile, "inbox" | "storag
   nostrSecret: Uint8Array;
   relays: string[];
   reports: { maxBytes: number; senderPerHour: number; globalPerHour: number };
-  shell: { timeoutMs: number; maxOutputBytes: number };
-  preparationCommands: string[];
   logLevel: LogLevel;
 }
 
@@ -116,8 +114,6 @@ export async function loadConfigFile(path: string): Promise<SloplineConfig> {
     nostrSecret: parseSecret(parsed.inbox.privateKey),
     relays: [...parsed.inbox.relays],
     reports: { maxBytes: parsed.rateLimits.maxReportBytes, senderPerHour: parsed.rateLimits.senderPerHour, globalPerHour: parsed.rateLimits.globalPerHour },
-    shell: { timeoutMs: 10 * 60_000, maxOutputBytes: 2 * 1024 * 1024 },
-    preparationCommands: [],
     logLevel: parsed.logging.level,
   };
 }

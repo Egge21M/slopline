@@ -48,7 +48,7 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
       projectId: configuredProject.id,
       source: configuredProject.source,
       workspace: new GitRepositoryWorkspace(join(config.investigationRoot, configuredProject.id), githubRuntime.forRepository(configuredProject.source),
-        configuredProject.source, config.preparationCommands),
+        configuredProject.source),
     })));
     const investigator = dependencies.investigator ?? new PiInvestigator(config, github, logger);
     const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;

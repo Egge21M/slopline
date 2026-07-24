@@ -6,9 +6,9 @@ Slopline is a self-hosted, AI-assisted bug-triage worker. One process can boot a
 
 1. A Reporting Client sends a versioned Submission with an Intake Secret and nested Bug Report to the shared Nostr Inbox Identity.
 2. Slopline verifies and decrypts the NIP-17 message, resolves its Project from the Intake Secret, strips the secret, assigns a Report ID, and persists the Accepted Report to one SQLite FIFO.
-3. A worker creates a disposable writable worktree at a recorded repository commit.
-4. Pi investigates with a real shell inside the Slopline container and scoped, read-only GitHub issue tools.
-5. Pi searches for duplicates, examines source, runs tests or experiments, and submits a structured recommendation.
+3. A worker creates a disposable detached worktree at a recorded Source Repository commit.
+4. Pi reads the sanitized Accepted Report and inspects regular tracked source through bounded, read-only tools alongside scoped issue-reading tools.
+5. Pi performs best-effort static analysis, searches for Semantic Duplicates, and submits a structured recommendation.
 6. Slopline validates the result and either creates an issue, creates a `needs-verification` issue, or records a confirmed duplicate or spam report without publication.
 7. SQLite records every attempt and outcome so crashes and retries do not create duplicate issues.
 
@@ -19,16 +19,16 @@ One Slopline deployment uses one Inbox Identity, one global queue, and one GitHu
 Pi owns semantic triage:
 
 - Understanding the report in natural language
-- Inspecting and experimenting with the codebase
+- Inspecting the selected source commit without executing or modifying it
 - Searching and comparing existing GitHub issues
-- Identifying suspected code locations and reproduction paths
+- Identifying relevant source code and information still needed for verification
 - Recommending a disposition and drafting issue content
 
 Slopline's Bun worker owns deterministic mechanics:
 
 - Nostr verification and report validation
 - Durable queueing, leases, retries, and deduplication
-- Repository preparation and shell lifecycle
+- Source Repository mirror, worktree, and cleanup lifecycle
 - Credentials and scoped tool access
 - Result validation, issue publication, and idempotency
 
@@ -37,13 +37,14 @@ Slopline's Bun worker owns deterministic mechanics:
 - The MVP accepts NIP-17 messages only and advertises 1–3 configured inbox relays through a signed `kind:10050` event.
 - Transport Duplicates are recognized by outer and inner Nostr event IDs; distinct messages remain distinct Reports even when their content matches.
 - Pi runs as a pinned, non-interactive process using a mandatory configured provider and model.
-- Each investigation gets a disposable writable Git worktree and a real Bash shell inside the Slopline Docker container.
-- The shell receives a minimal environment, but it is not sandboxed by Slopline and may access the container filesystem and network.
-- Pi reaches its model provider normally and accesses GitHub issues only through repository-scoped read tools.
+- Each Investigation gets a disposable detached Git worktree, but Accepted Report content is never written into it.
+- Pi receives only `read_report`, `list_source`, `search_source`, `read_source`, scoped issue reads, and final submission. Built-in filesystem, shell, network, and write tools are disabled.
+- Source tools expose bounded content from regular Git-tracked files at the recorded commit and deny Git metadata, untracked files, symlinks, submodules, path escapes, binary files, and excessive content.
+- Pi reaches its configured model provider normally; provider credentials are not projected through Investigation tools.
 - GitHub writes use a repository-scoped GitHub App and remain exclusively in the Slopline worker.
 - Transient failures retry with backoff; terminal failures and attempt history remain in SQLite.
 - Hidden publication markers reconcile crashes after GitHub creates an issue but before Slopline records it.
-- Pi-selected regular-file evidence can be retained under the work root (up to 10 MiB per file and 50 MiB per attempt); disposable worktrees are removed after each attempt.
+- Disposable worktrees are removed after every attempt. Slopline does not retain Investigation filesystem artifacts.
 
 ## Issue output
 
@@ -64,9 +65,9 @@ Genuine reports that cannot yet be verified are still created with a `needs-veri
 
 The initial version will not:
 
-- Fix, commit, or push code from the disposable investigation worktree
+- Build, execute, test, reproduce, modify, commit, or push Project source
 - Automatically declare reports verified
-- Support NIP-04 or multiple repositories per deployment
+- Support NIP-04 or multiple worker processes sharing one queue
 - Fetch arbitrary attachment references
 - Send status replies to reporters
 - Provide a user-facing reporting interface
@@ -99,7 +100,7 @@ See the dependency section of [MVP decisions](docs/mvp-decisions.md#dependencies
 
 ## Run from source
 
-Slopline targets Linux and requires Bun 1.3.14, Node.js 22.19 or newer, Git, Bash, and ripgrep. Install and verify the checkout, then copy the placeholder configuration somewhere private:
+Slopline targets Linux and requires Bun 1.3.14, Node.js 22.19 or newer, and Git. Install and verify the checkout, then copy the placeholder configuration somewhere private:
 
 ```bash
 bun install --frozen-lockfile
@@ -119,7 +120,7 @@ Startup strictly validates the whole YAML, opens SQLite, validates every Project
 
 ## Run with Docker
 
-The included [Dockerfile](Dockerfile) pins the required Bun and Node.js runtimes, installs Git/Bash/ripgrep, and runs Slopline as the unprivileged `node` user:
+The included [Dockerfile](Dockerfile) pins the required Bun and Node.js runtimes, installs Git, and runs Slopline as the unprivileged `node` user:
 
 ```bash
 docker build -t slopline .

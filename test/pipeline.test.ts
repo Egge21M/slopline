@@ -6,7 +6,6 @@ import type { SloplineConfig } from "../src/app/config.ts";
 import type { GitHubGateway, IssueDetail, IssueSummary, PublishedIssue } from "../src/github/github-gateway.ts";
 import type { Investigator } from "../src/investigation/pi-investigator.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
-import type { BugReportV1 } from "../src/inbox/report-schema.ts";
 import { Logger, type LogFields, type LogLevel } from "../src/logging/logger.ts";
 import { ProjectWorkspaceCatalog, type PreparedWorkspace, type RepositoryWorkspace } from "../src/repository/workspace.ts";
 import { ReportStore } from "../src/storage/report-store.ts";
@@ -25,22 +24,21 @@ const config: SloplineConfig = {
   rateLimits: { maxReportBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 },
   logging: { level: "error" },
   projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 2, branch: "main" } }],
-  reports: { maxBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 }, shell: { timeoutMs: 1_000, maxOutputBytes: 10_000 }, preparationCommands: [], logLevel: "error",
+  reports: { maxBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 }, logLevel: "error",
 };
 
 class FakeWorkspace implements RepositoryWorkspace {
   disposed = false;
-  async withPreparedWorkspace<T>(reportId: string, attempt: number, _report: BugReportV1, onCommitSelected: (commit: string) => void | Promise<void>,
+  async withPreparedWorkspace<T>(reportId: string, attempt: number, onCommitSelected: (commit: string) => void | Promise<void>,
     operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
-    const workspace = { path: "/tmp/fake", reportPath: "/tmp/fake/report.json", commit: "abc123", reportId, attempt };
+    const workspace = { path: "/tmp/fake", commit: "abc123", reportId, attempt };
     await onCommitSelected(workspace.commit);
     try { return await operation(workspace); }
     finally { this.disposed = true; }
   }
-  async retainEvidence(_workspace: PreparedWorkspace, paths: string[]): Promise<string[]> { return paths; }
 }
 class FailingSetupWorkspace extends FakeWorkspace {
-  override async withPreparedWorkspace<T>(_reportId: string, _attempt: number, _report: BugReportV1,
+  override async withPreparedWorkspace<T>(_reportId: string, _attempt: number,
     onCommitSelected: (commit: string) => void | Promise<void>, _operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
     await onCommitSelected("selected-before-setup"); this.disposed = true; throw new Error("workspace setup failed");
   }

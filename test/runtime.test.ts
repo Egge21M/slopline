@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfigFile, type RepositoryConfig } from "../src/app/config.ts";
@@ -9,6 +9,7 @@ import type {
   GitHubGateway, GitHubRuntime, IssueDetail, IssueSummary, PublishedIssue, RepositoryRequirements,
 } from "../src/github/github-gateway.ts";
 import type { Investigator } from "../src/investigation/pi-investigator.ts";
+import { git } from "./support/git.ts";
 
 const roots: string[] = [];
 afterEach(async () => { await Promise.all(roots.splice(0).map((root) => rm(root, { recursive: true, force: true }))); });
@@ -90,12 +91,67 @@ function verifiedContent(content: string, outerId: string, innerId = `${outerId}
   return { outerId, innerId, sender, createdAt: 1_700_000_000, content };
 }
 
-async function git(args: string[], cwd: string): Promise<string> {
-  const proc = Bun.spawn(["git", ...args], { cwd, stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-  if (exitCode !== 0) throw new Error(`git ${args[0]} failed: ${stderr}`);
-  return stdout.trim();
+test("gives Pi only bounded static tools and a sanitized Accepted Report", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-runtime-static-tools-")); roots.push(root);
+  const home = join(root, "home"); const source = join(root, "source"); await mkdir(home); await mkdir(source);
+  await git(["init", "--initial-branch=main"], source); await mkdir(join(source, "src"));
+  await writeFile(join(source, "src/app.ts"), "export const selectedCommitSource = true;\n"); await git(["add", "src/app.ts"], source);
+  await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], source);
+  await writeFile(join(home, ".gitconfig"), `[protocol "file"]\n\tallow = always\n[url "file://${source}"]\n\tinsteadOf = https://github.com/example/source.git\n`);
+  const executable = join(root, "fake-pi.mjs");
+  await writeFile(executable, `#!/usr/bin/env node
+import { existsSync } from "node:fs";
+import { createConnection } from "node:net";
+const tools = process.argv[process.argv.indexOf("--tools") + 1];
+const expected = "read_report,list_source,search_source,read_source,search_issues,get_issue,submit_investigation";
+if (tools !== expected || existsSync(".slopline/report.json")) {
+  console.log(JSON.stringify({ type: "response", command: "prompt", success: false, error: tools !== expected ? "unexpected tool allowlist: " + tools : "report leaked into worktree" }));
+  setTimeout(() => process.exit(3), 1000);
 }
+let id = 0;
+function call(method, args = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = createConnection(process.env.SLOPLINE_BRIDGE_SOCKET); let response = "";
+    socket.setEncoding("utf8"); socket.once("connect", () => socket.write(JSON.stringify({ id: String(++id), method, args }) + "\\n"));
+    socket.on("data", (chunk) => { response += chunk; }); socket.once("error", reject);
+    socket.once("close", () => { const parsed = JSON.parse(response); parsed.error ? reject(new Error(parsed.error)) : resolve(parsed.result); });
+  });
+}
+process.stdin.once("data", async () => {
+  try {
+    const report = await call("read_report"); const list = await call("list_source", {});
+    const read = await call("read_source", { path: "src/app.ts" });
+    await call("submit_investigation", { result: { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Static result", summary: "Static summary", analysis: JSON.stringify({ report, list, read }), evidence: [], suspectedLocations: [], missingInformation: [], confidence: 0.5 } });
+    console.log(JSON.stringify({ id: "investigate", type: "response", command: "prompt", success: true }));
+    console.log(JSON.stringify({ type: "agent_settled" }));
+  } catch (error) { console.log(JSON.stringify({ type: "response", command: "prompt", success: false, error: String(error) })); }
+});
+setTimeout(() => process.exit(5), 5000);
+`); await chmod(executable, 0o700);
+  const path = join(root, "slopline.yaml"); const intakeSecret = "01".repeat(32); const credential = "provider-only-credential";
+  await writeFile(path, yaml(`  - id: static-app
+    intakeSecrets: ["${intakeSecret}"]
+    source:
+      owner: example
+      name: source
+      installationId: 11
+      branch: main
+`).replace("executable: /usr/bin/false", `executable: ${executable}`).replace("embedded-test-credential", credential));
+  const github = new FakeGitHub(); const originalHome = process.env.HOME; process.env.HOME = home;
+  let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined; const outerId = "private-outer-id";
+  try {
+    runtime = await createRuntime(await loadConfigFile(path), { github, piVersion: "test" });
+    const accepted = runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret,
+      report: { schema: "slopline.report.v1", summary: "Sanitized marker", description: "Only the Accepted Report is visible." },
+    }, outerId));
+    expect(accepted.status).toBe("accepted"); expect((await runtime.processNextReport()).status).toBe("issue_created");
+  } finally {
+    runtime?.close(); if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  }
+  const published = github.gateway.createdBodies.join("\n");
+  expect(published).toContain("Sanitized marker"); expect(published).toContain("selectedCommitSource");
+  expect(published).not.toContain(intakeSecret); expect(published).not.toContain(credential); expect(published).not.toContain(outerId);
+});
 
 test("routes rotating Intake Secrets into one sanitized global FIFO", async () => {
   const root = await mkdtemp(join(tmpdir(), "slopline-admission-")); roots.push(root);
@@ -327,10 +383,11 @@ test("processes the global Project FIFO without exposing Intake Secrets downstre
       installationId: 12
       branch: main
 `));
-  const investigationInputs: string[] = []; const worktreeReports: string[] = []; const investigatedSources: string[] = [];
+  const investigationInputs: string[] = []; const acceptedReports: unknown[] = []; const worktreeReportArtifacts: boolean[] = []; const investigatedSources: string[] = [];
   const investigatedCommits: string[] = []; const worktreePaths: string[] = [];
   const investigator: Investigator = { investigate: async (input) => {
-    investigationInputs.push(JSON.stringify(input)); worktreeReports.push(await readFile(input.workspace.reportPath, "utf8"));
+    investigationInputs.push(JSON.stringify(input)); acceptedReports.push(input.report);
+    worktreeReportArtifacts.push(await Bun.file(join(input.workspace.path, ".slopline/report.json")).exists());
     investigatedSources.push(await readFile(join(input.workspace.path, "README.md"), "utf8")); investigatedCommits.push(input.workspace.commit);
     worktreePaths.push(input.workspace.path);
     return { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Needs review", summary: "Static review needed",
@@ -355,7 +412,8 @@ test("processes the global Project FIFO without exposing Intake Secrets downstre
     expect(await Bun.file(join(root, "data/investigations/second-app/mirror.git/HEAD")).exists()).toBeFalse();
     outcomes.push(await runtime.processNextReport(), await runtime.processNextReport());
     expect(outcomes.map((outcome) => "reportId" in outcome ? outcome.reportId : null)).toEqual(reportIds);
-    expect(worktreeReports.map((content) => JSON.parse(content).summary)).toEqual(["first", "second", "third"]);
+    expect(acceptedReports.map((report: any) => report.summary)).toEqual(["first", "second", "third"]);
+    expect(worktreeReportArtifacts).toEqual([false, false, false]);
     expect(investigatedSources).toEqual(["# first Project\n", "# second Project\n", "# first Project\n"]);
     expect(investigatedCommits).toEqual([firstCommit, secondCommit, firstCommit]);
     expect(worktreePaths).toEqual([
@@ -367,7 +425,7 @@ test("processes the global Project FIFO without exposing Intake Secrets downstre
   } finally {
     runtime?.close(); if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
   }
-  const downstream = [...investigationInputs, ...worktreeReports, ...github.gateway.createdBodies].join("\n");
+  const downstream = [...investigationInputs, JSON.stringify(acceptedReports), ...github.gateway.createdBodies].join("\n");
   expect(downstream).not.toContain(firstSecret); expect(downstream).not.toContain(secondSecret);
   expect(github.gateway.createdBodies).toHaveLength(3);
   const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
