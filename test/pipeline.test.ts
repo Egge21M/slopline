@@ -7,25 +7,45 @@ import type { GitHubGateway, IssueDetail, IssueSummary, PublishedIssue } from ".
 import type { Investigator } from "../src/investigation/pi-investigator.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
 import { Logger, type LogFields, type LogLevel } from "../src/logging/logger.ts";
-import type { PreparedWorkspace, RepositoryWorkspace } from "../src/repository/workspace.ts";
+import { ProjectRepositoryCatalog, type PreparedWorkspace, type RepositoryWorkspace } from "../src/repository/workspace.ts";
 import { ReportStore } from "../src/storage/report-store.ts";
 import { TriagePipeline } from "../src/triage/pipeline.ts";
 
 const dirs: string[] = [];
 afterEach(async () => { await Promise.all(dirs.splice(0).map((path) => rm(path, { recursive: true, force: true }))); });
 const config: SloplineConfig = {
+  schema: "slopline.config.v1",
+  inbox: { privateKey: "00".repeat(32), relays: ["wss://relay.example"] },
+  storage: { databasePath: "", investigationRoot: "" },
   databasePath: "", investigationRoot: "", nostrSecret: new Uint8Array(32), relays: ["wss://relay.example"],
-  github: { appId: 1, installationId: 2, privateKeyPath: "", owner: "owner", repo: "repo", branch: "main" },
-  pi: { provider: "fake", model: "fake", thinking: "high", fastMode: false, executable: "pi", timeoutMs: 1_000, credentialEnv: [] },
+  github: { appId: 1, privateKey: "fake" },
+  pi: { provider: "fake", model: "fake", reasoning: "high", fastMode: false, executable: "pi", timeoutMs: 1_000, credentials: {} },
   queue: { leaseMs: 60_000, pollMs: 10, maxAttempts: 3, backoffBaseMs: 10, backoffMaxMs: 100 },
-  reports: { maxBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 }, shell: { timeoutMs: 1_000, maxOutputBytes: 10_000 }, preparationCommands: [], logLevel: "error",
+  rateLimits: { maxReportBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 },
+  logging: { level: "error" },
+  projects: [{ id: "project", intakeSecrets: ["01".repeat(32)], source: { owner: "owner", name: "repo", installationId: 2, branch: "main" } }],
+  reports: { maxBytes: 10_000, senderPerHour: 100, globalPerHour: 1_000 }, logLevel: "error",
 };
 
 class FakeWorkspace implements RepositoryWorkspace {
   disposed = false;
-  async prepare(reportId: string, attempt: number): Promise<PreparedWorkspace> { return { path: "/tmp/fake", reportPath: "/tmp/fake/report.json", commit: "abc123", reportId, attempt }; }
-  async retainEvidence(_workspace: PreparedWorkspace, paths: string[]): Promise<string[]> { return paths; }
-  async dispose(): Promise<void> { this.disposed = true; }
+  async withPreparedWorkspace<T>(reportId: string, attempt: number, onCommitSelected: (commit: string) => void | Promise<void>,
+    operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
+    const workspace = { path: "/tmp/fake", commit: "abc123", reportId, attempt };
+    await onCommitSelected(workspace.commit);
+    try { return await operation(workspace); }
+    finally { this.disposed = true; }
+  }
+}
+class FailingSetupWorkspace extends FakeWorkspace {
+  override async withPreparedWorkspace<T>(_reportId: string, _attempt: number,
+    onCommitSelected: (commit: string) => void | Promise<void>, _operation: (workspace: PreparedWorkspace) => Promise<T>): Promise<T> {
+    await onCommitSelected("selected-before-setup"); this.disposed = true; throw new Error("workspace setup failed");
+  }
+}
+function projectRepositories(workspace: RepositoryWorkspace, issueGateway: GitHubGateway): ProjectRepositoryCatalog {
+  return new ProjectRepositoryCatalog([{ projectId: "project", source: { owner: "owner", name: "repo" },
+    issues: { owner: "owner", name: "repo" }, issueGateway, workspace }]);
 }
 class FakeGitHub implements GitHubGateway {
   created?: { title: string; body: string; labels: string[] }; existing: PublishedIssue | null = null;
@@ -43,23 +63,51 @@ class CapturingLogger extends Logger {
 test("pipeline creates one needs-verification issue and records the publication", async () => {
   const dir = await mkdtemp(join(tmpdir(), "slopline-pipeline-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
   const store = new ReportStore(join(dir, "db.sqlite"), clock);
-  const payload = { schema: "slopline.report.v1" as const, id: "client", summary: "Save crashes", description: "It exits." };
-  const accepted = store.accept({ outerId: "o1", innerId: "i1", sender: "a".repeat(64), createdAt: 1, content: JSON.stringify(payload), rawOuter: "{}" }, payload);
-  const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.", analysis: "The code path is plausible but no reproducer was available.", evidence: [{ claim: "save.ts dereferences an optional value", source: "src/save.ts:10" }], suspectedLocations: ["src/save.ts:10"], missingInformation: ["Exact input"], confidence: 0.6 };
+  store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+  const payload = { schema: "slopline.report.v1" as const, summary: "Save crashes", description: "It exits." };
+  const accepted = store.accept({ projectId: "project", report: payload, outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
+  const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.",
+    analysis: "The code path is plausible but static inspection cannot establish the runtime behavior.", sourceFindings: [], missingInformation: ["Exact input"], confidence: 0.6 };
   const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub(); const logger = new CapturingLogger("debug");
-  const pipeline = new TriagePipeline(store, workspace, investigator, github, config, { delayMs: () => 10 }, clock, logger, "test");
+  const pipeline = new TriagePipeline(store, projectRepositories(workspace, github), investigator, config, { delayMs: () => 10 }, clock, logger, "test");
   expect((await pipeline.processNext()).status).toBe("issue_created"); expect(workspace.disposed).toBeTrue(); expect(github.created?.labels).toEqual(["needs-verification"]);
-  expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId!)?.issueNumber).toBe(42);
+  expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId)?.issueNumber).toBe(42);
   expect(logger.records.map((record) => record.event)).toEqual(expect.arrayContaining(["triage.workspace_prepared", "triage.investigation_completed",
     "triage.issue_rendered", "triage.issue_lookup_completed", "triage.issue_publish_started", "triage.issue_published", "triage.publication_recorded"]));
-  const row = store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId!) as { state: string }; expect(row.state).toBe("issue_created"); store.close();
+  expect(logger.records.find((record) => record.event === "triage.workspace_prepared")?.fields.repositoryRole).toBe("source");
+  expect(logger.records.find((record) => record.event === "triage.issue_published")?.fields).toMatchObject({
+    projectId: "project", repositoryRole: "issue", issueRepository: "owner/repo",
+  });
+  const row = store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId) as { state: string }; expect(row.state).toBe("issue_created"); store.close();
 });
 
 test("pipeline retries a transient investigator failure", async () => {
   const dir = await mkdtemp(join(tmpdir(), "slopline-retry-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
-  const store = new ReportStore(join(dir, "db.sqlite"), clock); const payload = { schema: "slopline.report.v1" as const, id: "client", summary: "Broken", description: "Details" };
-  const accepted = store.accept({ outerId: "o1", innerId: "i1", sender: "a".repeat(64), createdAt: 1, content: JSON.stringify(payload), rawOuter: "{}" }, payload);
-  const pipeline = new TriagePipeline(store, new FakeWorkspace(), { investigate: async () => { throw new Error("provider unavailable"); } }, new FakeGitHub(), config, { delayMs: () => 10 }, clock, new Logger("error"), "test");
-  expect((await pipeline.processNext()).status).toBe("retried"); const row = store.db.query("SELECT state,next_attempt_at FROM reports WHERE id=?").get(accepted.reportId!) as { state: string; next_attempt_at: string };
+  const store = new ReportStore(join(dir, "db.sqlite"), clock); store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+  const payload = { schema: "slopline.report.v1" as const, summary: "Broken", description: "Details" };
+  const accepted = store.accept({ projectId: "project", report: payload, outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
+  const pipeline = new TriagePipeline(store, projectRepositories(new FakeWorkspace(), new FakeGitHub()),
+    { investigate: async () => { throw new Error("provider unavailable"); } }, config,
+    { delayMs: () => 10 }, clock, new Logger("error"), "test");
+  expect((await pipeline.processNext()).status).toBe("retried"); const row = store.db.query("SELECT state,next_attempt_at FROM reports WHERE id=?").get(accepted.reportId) as { state: string; next_attempt_at: string };
   expect(row.state).toBe("received"); expect(row.next_attempt_at).toBe(new Date(now.getTime() + 10).toISOString()); store.close();
+});
+
+test("pipeline audits a selected commit when later workspace setup fails", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "slopline-setup-audit-")); dirs.push(dir); const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
+  const store = new ReportStore(join(dir, "db.sqlite"), clock); store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+  const accepted = store.accept({ projectId: "project", report: { schema: "slopline.report.v1", summary: "Broken", description: "Details" },
+    outerId: "o1", innerId: "i1", senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+  if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
+  const workspace = new FailingSetupWorkspace();
+  const pipeline = new TriagePipeline(store, projectRepositories(workspace, new FakeGitHub()),
+    { investigate: async () => { throw new Error("must not investigate"); } }, config,
+    { delayMs: () => 10 }, clock, new Logger("error"), "test");
+  expect((await pipeline.processNext()).status).toBe("retried"); expect(workspace.disposed).toBeTrue();
+  expect(store.db.query("SELECT project_id,source_owner,source_name,repository_commit,outcome FROM attempts WHERE report_id=?").get(accepted.reportId)).toEqual({
+    project_id: "project", source_owner: "owner", source_name: "repo", repository_commit: "selected-before-setup", outcome: "retry",
+  });
+  store.close();
 });

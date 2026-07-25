@@ -1,0 +1,3 @@
+# Require every Project to validate at startup
+
+One Slopline process starts only when every configured Project, Source Repository, Issue Repository, credential, and persisted binding validates successfully. Startup performs lightweight GitHub access, permission, and Source branch checks for every Project, but persistent bare mirrors remain lazy until their first investigation. Slopline does not connect the shared Inbox Identity while serving a partial Project catalog, because clients cannot distinguish partial availability and invalid routing must not fail only after a Report has been accepted.

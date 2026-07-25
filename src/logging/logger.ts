@@ -3,7 +3,7 @@ import { asError } from "../shared/errors.ts";
 export type LogLevel = "debug" | "info" | "warn" | "error";
 export type LogFields = Record<string, unknown>;
 const ranks: Record<LogLevel, number> = { debug: 10, info: 20, warn: 30, error: 40 };
-const sensitiveKeys = new Set(["secret", "privatekey", "token", "authorization", "apikey", "payload", "report", "content", "decryptedcontent", "originaljson", "normalizedjson", "rawouter"]);
+const sensitiveKeys = new Set(["secret", "intakesecret", "privatekey", "token", "authorization", "apikey", "payload", "report", "content", "decryptedcontent", "originaljson", "normalizedjson", "rawouter"]);
 
 function sanitize(value: unknown, key = ""): unknown {
   if (sensitiveKeys.has(key.replace(/[^a-z]/gi, "").toLowerCase())) return "[redacted]";

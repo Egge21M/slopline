@@ -1,49 +1,50 @@
 # Slopline
 
-Slopline is a self-hosted, AI-assisted bug-triage worker. It receives structured user reports as NIP-17 private messages, lets a Pi coding agent investigate them against one configured private repository, and creates evidence-backed GitHub issues for developer verification.
+Slopline is a self-hosted, AI-assisted bug-triage worker. One process can boot a catalog of Projects behind a shared Nostr Inbox Identity, with a Source Repository and resolved Issue Repository for each Project.
 
 ## How it works
 
-1. A reporting client sends a versioned JSON report to Slopline's static Nostr identity.
-2. Slopline verifies and decrypts the NIP-17 message, validates the report, and persists it to a SQLite queue.
-3. A worker creates a disposable writable worktree at a recorded repository commit.
-4. Pi investigates with a real shell inside the Slopline container and scoped, read-only GitHub issue tools.
-5. Pi searches for duplicates, examines source, runs tests or experiments, and submits a structured recommendation.
+1. A Reporting Client sends a versioned Submission with an Intake Secret and nested Bug Report to the shared Nostr Inbox Identity.
+2. Slopline verifies and decrypts the NIP-17 message, resolves its Project from the Intake Secret, strips the secret, assigns a Report ID, and persists the Accepted Report to one SQLite FIFO.
+3. A worker creates a disposable detached worktree at a recorded Source Repository commit.
+4. Pi reads the sanitized Accepted Report and inspects regular tracked source through bounded, read-only tools alongside scoped issue-reading tools.
+5. Pi performs best-effort static analysis, searches for Semantic Duplicates, and submits a structured recommendation.
 6. Slopline validates the result and either creates an issue, creates a `needs-verification` issue, or records a confirmed duplicate or spam report without publication.
 7. SQLite records every attempt and outcome so crashes and retries do not create duplicate issues.
 
-One Slopline deployment, Nostr identity, and GitHub App installation serve exactly one repository. Reports cannot select or redirect the repository, revision, credentials, or publication destination.
+One Slopline deployment uses one Inbox Identity, one global queue, and one GitHub App identity. Repository access remains installation-local, and every configured repository is validated before relay intake starts.
 
 ## Agent responsibility
 
 Pi owns semantic triage:
 
 - Understanding the report in natural language
-- Inspecting and experimenting with the codebase
+- Inspecting the selected source commit without executing or modifying it
 - Searching and comparing existing GitHub issues
-- Identifying suspected code locations and reproduction paths
+- Identifying relevant source code and information still needed for verification
 - Recommending a disposition and drafting issue content
 
 Slopline's Bun worker owns deterministic mechanics:
 
 - Nostr verification and report validation
 - Durable queueing, leases, retries, and deduplication
-- Repository preparation and shell lifecycle
+- Source Repository mirror, worktree, and cleanup lifecycle
 - Credentials and scoped tool access
 - Result validation, issue publication, and idempotency
 
 ## Reliability and security
 
 - The MVP accepts NIP-17 messages only and advertises 1–3 configured inbox relays through a signed `kind:10050` event.
-- Reports are deduplicated by Nostr delivery identities and by `(sender public key, report.id)`.
+- Transport Duplicates are recognized by outer and inner Nostr event IDs; distinct messages remain distinct Reports even when their content matches.
 - Pi runs as a pinned, non-interactive process using a mandatory configured provider and model.
-- Each investigation gets a disposable writable Git worktree and a real Bash shell inside the Slopline Docker container.
-- The shell receives a minimal environment, but it is not sandboxed by Slopline and may access the container filesystem and network.
-- Pi reaches its model provider normally and accesses GitHub issues only through repository-scoped read tools.
+- Each Investigation gets a disposable detached Git worktree, but Accepted Report content is never written into it.
+- Pi receives only `read_report`, `list_source`, `search_source`, `read_source`, scoped issue reads, and final submission. Built-in filesystem, shell, network, and write tools are disabled.
+- Source tools expose bounded content from regular Git-tracked files at the recorded commit and deny Git metadata, untracked files, symlinks, submodules, path escapes, binary files, and excessive content.
+- Pi reaches its configured model provider normally; provider credentials are not projected through Investigation tools.
 - GitHub writes use a repository-scoped GitHub App and remain exclusively in the Slopline worker.
 - Transient failures retry with backoff; terminal failures and attempt history remain in SQLite.
 - Hidden publication markers reconcile crashes after GitHub creates an issue but before Slopline records it.
-- Pi-selected regular-file evidence can be retained under the work root (up to 10 MiB per file and 50 MiB per attempt); disposable worktrees are removed after each attempt.
+- Disposable worktrees are removed after every attempt. Slopline does not retain Investigation filesystem artifacts.
 
 ## Issue output
 
@@ -52,21 +53,20 @@ A triaged issue should contain:
 - The report description, observed and expected behavior, and reproduction steps
 - Application, environment, and attachment-reference context
 - The agent's investigation summary and analysis
-- Evidence and relevant diagnostic excerpts selected by the agent
-- Suspected source locations
-- A reproduction hypothesis
+- Concise Source Findings linked to regular tracked files at the exact investigated commit, with line ranges when known
+- A visible notice that Slopline performed static inspection and did not build, execute, test, or reproduce the application
 - Missing information and confidence
 - The investigated commit
 
-Genuine reports that cannot yet be verified are still created with a `needs-verification` label. Only obvious spam and confirmed duplicates are suppressed.
+`create` requires coherent strong static evidence. Runtime-dependent or weakly localized conclusions are still published with a `needs-verification` label, and may have no Source Findings when static inspection cannot localize the problem. Only obvious spam and confirmed Semantic Duplicates are suppressed.
 
 ## MVP non-goals
 
 The initial version will not:
 
-- Fix, commit, or push code from the disposable investigation worktree
+- Build, execute, test, reproduce, modify, commit, or push Project source
 - Automatically declare reports verified
-- Support NIP-04 or multiple repositories per deployment
+- Support NIP-04 or multiple worker processes sharing one queue
 - Fetch arbitrary attachment references
 - Send status replies to reporters
 - Provide a user-facing reporting interface
@@ -81,6 +81,8 @@ The MVP worker is implemented. The accepted design is documented in:
 - [MVP decisions](docs/mvp-decisions.md)
 - [Implementation architecture](docs/architecture.md)
 - [Report contract](docs/report-contract.md)
+
+The approved multi-Project implementation is developed on `feat/multi-project-static-triage` under [parent specification #5](https://github.com/Egge21M/slopline/issues/5).
 
 ## Technology baseline
 
@@ -97,79 +99,66 @@ See the dependency section of [MVP decisions](docs/mvp-decisions.md#dependencies
 
 ## Run from source
 
-Slopline targets Linux and requires Bun 1.3.14, Node.js 22.19 or newer, Git, Bash, and ripgrep. Copy [.env.example](.env.example), fill in the Nostr, GitHub App, and Pi provider settings, and adjust the GitHub private-key path if running directly on the host:
+Slopline targets Linux and requires Bun 1.3.14, Node.js 22.19 or newer, and Git. Install and verify the checkout, then copy the placeholder configuration somewhere private:
 
 ```bash
-cp .env.example .env
 bun install --frozen-lockfile
 bun run check
 bun test
+cp slopline.example.yaml /secure/location/slopline.yaml
+chmod 600 /secure/location/slopline.yaml
 ```
 
-Generate a Nostr secret once, put its 64-character hexadecimal value in `SLOPLINE_NOSTR_SECRET`, and keep the environment file private. The GitHub App private-key file must also be readable by the Slopline process and inaccessible to group and other users (`chmod 600`). Then start the worker:
+Replace every placeholder. The populated YAML contains the Inbox private key, GitHub App private key, Pi credentials, and all Intake Secrets, so treat the entire file as a secret. `SLOPLINE_CONFIG_PATH` is the only runtime configuration entry point:
 
 ```bash
-set -a
-source .env
-set +a
-bun run start
+SLOPLINE_CONFIG_PATH=/secure/location/slopline.yaml bun run start
 ```
 
-Startup validates the configured Nostr secret, creates or migrates the SQLite schema, validates GitHub access, publishes the signed NIP-17 relay list, and logs the public key that reporting clients address in the `worker.started` event. If any startup step fails, the worker exits instead of accepting reports. Reuse the same secret across restarts so Slopline keeps the same public identity.
+Startup strictly validates the whole YAML, opens SQLite, validates every Project's Source and resolved Issue Repository, required GitHub App permissions, and Source branch, and only then publishes the relay list. An omitted Source branch resolves from GitHub's default branch once per startup. Repository mirrors remain lazy. If any Project fails, the process closes opened resources and exits without accepting reports. Reuse the same Inbox private key across restarts so Slopline keeps the same public identity.
+
+During Investigation, Slopline clones and refreshes only the Project's Source Repository. Issue search, issue detail retrieval, Semantic Duplicate validation, publication-marker reconciliation, label management, and issue creation are all bound to the resolved Issue Repository and its installation ID. Source Finding links still point to the exact commit in the Source Repository. For a Unified Project, the omitted `issues` entry resolves to `source` and follows this same processing path.
 
 ## Run with Docker
 
-The included [Dockerfile](Dockerfile) pins the required Bun and Node.js runtimes, installs Git/Bash/ripgrep, and runs Slopline as the unprivileged `node` user:
+The included [Dockerfile](Dockerfile) pins the required Bun and Node.js runtimes, installs Git, and runs Slopline as the unprivileged `node` user:
 
 ```bash
 docker build -t slopline .
 ```
 
-The image stores its database and investigation files under `/var/lib/slopline`. Create a host data directory writable by the image's `node` user (UID 1000 by default), and make the GitHub App private key owned/readable by that user with mode `0600`. Mount the data directory writable and the key read-only:
+The example YAML stores database and investigation files under `/var/lib/slopline`. Create a host data directory writable by the image's `node` user (UID 1000 by default). Mount the populated YAML read-only and pass only its in-container path:
 
 ```bash
-docker run --rm --name slopline --env-file .env \
+docker run --rm --name slopline \
+  -e SLOPLINE_CONFIG_PATH=/run/secrets/slopline.yaml \
   -v "$PWD/data:/var/lib/slopline" \
-  -v "$PWD/github-app.pem:/etc/slopline/github-app.pem:ro" \
+  -v "/secure/location/slopline.yaml:/run/secrets/slopline.yaml:ro" \
   slopline run
 ```
 
-The image can use a read-only root filesystem when `/var/lib/slopline` remains writable and `/tmp` is a writable tmpfs. Apply CPU, memory, PID, filesystem, and outbound-network policy through Docker.
+Deployment platforms should provide the complete YAML as one mounted secret file rather than splitting its values into environment variables. For example, a base64-encoded Fly.io secret can be mounted as a file. The image can use a read-only root filesystem when `/var/lib/slopline` remains writable and `/tmp` is a writable tmpfs. Apply CPU, memory, PID, filesystem, and outbound-network policy through Docker.
 
 ## Configuration
 
-The following settings are required:
+The complete schema is illustrated in [slopline.example.yaml](slopline.example.yaml). Every object is strict: unknown fields, missing required values, wrong types, invalid global limits, malformed Project IDs or Intake Secrets, and ambiguous catalog ownership fail loading. Relative storage paths resolve from the YAML file's directory.
 
-| Setting | Purpose |
-| --- | --- |
-| `SLOPLINE_NOSTR_SECRET` | Static 32-byte Nostr secret as 64 hexadecimal characters |
-| `SLOPLINE_NOSTR_RELAYS` | Comma-separated list of one to three `ws://` or `wss://` inbox relays |
-| `SLOPLINE_GITHUB_APP_ID` | GitHub App ID |
-| `SLOPLINE_GITHUB_INSTALLATION_ID` | Installation ID for the target repository |
-| `SLOPLINE_GITHUB_PRIVATE_KEY_PATH` | `0600` GitHub App private-key file |
-| `SLOPLINE_GITHUB_OWNER` / `SLOPLINE_GITHUB_REPO` | Fixed target repository |
-| `SLOPLINE_PI_PROVIDER` / `SLOPLINE_PI_MODEL` | Mandatory Pi provider and model |
+Every Project requires a lowercase `id`, one or more 64-character lowercase hexadecimal Intake Secrets, and one Source Repository. A separate Issue Repository is optional; omission creates a Unified Project. Source and resolved Issue Repository owner/name identities are exclusive to one Project and persist in SQLite. Changing either identity later fails startup, while changing a branch or installation ID is allowed.
 
-`SLOPLINE_DATABASE_PATH` is optional and defaults to `work/slopline.sqlite`. Git mirrors, worktrees, runtime files, and retained evidence are managed in an `investigations` directory beside the database. The container image overrides the database default to `/var/lib/slopline/slopline.sqlite`.
+The single GitHub App must have metadata access everywhere, contents read on every Source Repository, and issues write on every resolved Issue Repository. Each repository carries its own installation ID. Pi settings and embedded provider credentials, queue behavior, rate limits, storage, logging, Inbox key, and relay list are process-wide.
 
-`SLOPLINE_GITHUB_BRANCH` defaults to `main`, and `SLOPLINE_PI_THINKING` defaults to `high`. Provider credentials can use Pi's normal provider environment variable, `SLOPLINE_PI_API_KEY`, or the variables allowlisted by `SLOPLINE_PI_CREDENTIAL_ENV`. `SLOPLINE_PI_EXECUTABLE` can override the default `node_modules/.bin/pi` executable.
-
-Set `SLOPLINE_PI_FAST_MODE=true` with `SLOPLINE_PI_PROVIDER=openai` to request OpenAI Priority processing (`service_tier: "priority"`) for every model call. This reduces latency but uses premium per-token pricing. Fast mode defaults to `false` and is ignored by other providers.
-
-The remaining optional limits, timeouts, retry settings, preparation commands, and their defaults are documented inline in [.env.example](.env.example). `SLOPLINE_PREPARE_COMMANDS` is a JSON array of trusted deployment-owned shell commands run in each fresh worktree before Pi starts.
-
-The GitHub App must be installed only on the configured repository with metadata read, contents read, and issues read/write permissions. The shell environment does not directly inherit worker or model credentials, but this is hygiene rather than isolation: it can inspect any mounted secret or process available inside the container. Treat the entire container as agent-controlled, run it as a non-root user, minimize mounted credentials, and apply Docker network/resource policies at deployment time.
+Publication audit records retain the Project ID, resolved Issue Repository owner/name, successful attempt number, issue number and URL, hidden Report-ID marker, and publication time. Structured logs correlate repository operations by Project, Report, attempt, and `repositoryRole` without emitting installation tokens, private keys, Intake Secrets, or report payloads.
 
 ## Demo app
 
-The nested [demo app](demo/README.md) provides a minimal browser-to-Slopline end-to-end path. It shows one deliberately broken action, collects a summary and description in a shadcn/ui dialog, and publishes the resulting `slopline.report.v1` payload as a NIP-17 private message.
+The nested [demo app](demo/README.md) provides a minimal browser-to-Slopline end-to-end path. It shows one deliberately broken action, collects a summary and description in a shadcn/ui dialog, and publishes a `slopline.submission.v1` envelope containing the configured Intake Secret and nested `slopline.report.v1` Bug Report.
 
 Start Slopline first. Copy the `publicKey` from the `worker.started` log entry, then configure the demo with that key and the same relay list:
 
 ```bash
 cd demo
 cp .env.example .env.local
-# Edit VITE_SLOPLINE_PUBLIC_KEY and VITE_SLOPLINE_RELAYS.
+# Edit VITE_SLOPLINE_PUBLIC_KEY, VITE_SLOPLINE_INTAKE_SECRET, and VITE_SLOPLINE_RELAYS.
 bun install --frozen-lockfile
 bun run dev
 ```
@@ -187,9 +176,9 @@ When running from the checkout, use `bun run index.ts <command>`. The package sh
 
 ```bash
 bun run start   # run the worker
-bun run schema  # print the report JSON Schema
+bun run schema  # print the Submission JSON Schema
 bun run check   # type-check
 bun test        # run the test suite
 ```
 
-Runtime output is structured JSON; decrypted reports and credentials are redacted from logs. The report wire format and field limits are described in [Report contract](docs/report-contract.md); `bun run schema` is the executable JSON Schema source for reporting clients.
+Runtime output is structured JSON; decrypted reports and credentials are redacted from logs. The Submission wire format and field limits are described in [Submission contract](docs/report-contract.md); `bun run schema` is the executable JSON Schema source for Reporting Clients.

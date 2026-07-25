@@ -4,27 +4,15 @@ import {
   nip17,
   SimplePool,
 } from "nostr-tools"
+import { createSubmission, type BugReportV1 } from "./submission"
 
-export interface BugReportV1 {
-  schema: "slopline.report.v1"
-  id: string
-  summary: string
-  description: string
-  observedBehavior?: string
-  expectedBehavior?: string
-  reproductionSteps?: string[]
-  app?: {
-    version?: string
-    build?: string
-    commit?: string
-  }
-  environment?: Record<string, string>
-}
+export type { BugReportV1 } from "./submission"
 
 const PUBLIC_KEY_PATTERN = /^[0-9a-f]{64}$/i
 
 function loadConfiguration() {
   const publicKey = import.meta.env.VITE_SLOPLINE_PUBLIC_KEY?.trim()
+  const intakeSecret = import.meta.env.VITE_SLOPLINE_INTAKE_SECRET?.trim()
   const relays = (import.meta.env.VITE_SLOPLINE_RELAYS ?? "")
     .split(",")
     .map((relay) => relay.trim())
@@ -33,6 +21,12 @@ function loadConfiguration() {
   if (!publicKey || !PUBLIC_KEY_PATTERN.test(publicKey)) {
     throw new Error(
       "Set VITE_SLOPLINE_PUBLIC_KEY to the 64-character public key printed when slopline starts."
+    )
+  }
+
+  if (!intakeSecret || !/^[0-9a-f]{64}$/.test(intakeSecret)) {
+    throw new Error(
+      "Set VITE_SLOPLINE_INTAKE_SECRET to the Project's 64-character lowercase hexadecimal Intake Secret."
     )
   }
 
@@ -46,16 +40,16 @@ function loadConfiguration() {
     )
   }
 
-  return { publicKey: publicKey.toLowerCase(), relays }
+  return { publicKey: publicKey.toLowerCase(), intakeSecret, relays }
 }
 
 export async function sendReport(report: BugReportV1): Promise<void> {
-  const { publicKey, relays } = loadConfiguration()
+  const { publicKey, intakeSecret, relays } = loadConfiguration()
   const senderSecret = generateSecretKey()
   const event = nip17.wrapEvent(
     senderSecret,
     { publicKey, relayUrl: relays[0] },
-    JSON.stringify(report)
+    JSON.stringify(createSubmission(report, intakeSecret))
   )
   const pool = new SimplePool({ enableReconnect: false })
   const controller = new AbortController()

@@ -1,0 +1,3 @@
+# Reject Project repository rebinding
+
+Slopline persists each Project's Source and resolved Issue Repository `owner/repo` identities when the database is initialized. On every startup, configured coordinates must match the persisted binding exactly; Slopline fails startup on a mismatch rather than silently redirecting queued reports, conditionally rebinding a drained Project, or performing an automatic migration. Source branches and GitHub App installation IDs are operational settings and may change without rebinding the Project. Repository moves require a future explicit migration mechanism or a fresh database.
