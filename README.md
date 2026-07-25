@@ -117,6 +117,8 @@ SLOPLINE_CONFIG_PATH=/secure/location/slopline.yaml bun run start
 
 Startup strictly validates the whole YAML, opens SQLite, validates every Project's Source and resolved Issue Repository, required GitHub App permissions, and Source branch, and only then publishes the relay list. An omitted Source branch resolves from GitHub's default branch once per startup. Repository mirrors remain lazy. If any Project fails, the process closes opened resources and exits without accepting reports. Reuse the same Inbox private key across restarts so Slopline keeps the same public identity.
 
+During Investigation, Slopline clones and refreshes only the Project's Source Repository. Issue search, issue detail retrieval, Semantic Duplicate validation, publication-marker reconciliation, label management, and issue creation are all bound to the resolved Issue Repository and its installation ID. Source Finding links still point to the exact commit in the Source Repository. For a Unified Project, the omitted `issues` entry resolves to `source` and follows this same processing path.
+
 ## Run with Docker
 
 The included [Dockerfile](Dockerfile) pins the required Bun and Node.js runtimes, installs Git, and runs Slopline as the unprivileged `node` user:
@@ -144,6 +146,8 @@ The complete schema is illustrated in [slopline.example.yaml](slopline.example.y
 Every Project requires a lowercase `id`, one or more 64-character lowercase hexadecimal Intake Secrets, and one Source Repository. A separate Issue Repository is optional; omission creates a Unified Project. Source and resolved Issue Repository owner/name identities are exclusive to one Project and persist in SQLite. Changing either identity later fails startup, while changing a branch or installation ID is allowed.
 
 The single GitHub App must have metadata access everywhere, contents read on every Source Repository, and issues write on every resolved Issue Repository. Each repository carries its own installation ID. Pi settings and embedded provider credentials, queue behavior, rate limits, storage, logging, Inbox key, and relay list are process-wide.
+
+Publication audit records retain the Project ID, resolved Issue Repository owner/name, successful attempt number, issue number and URL, hidden Report-ID marker, and publication time. Structured logs correlate repository operations by Project, Report, attempt, and `repositoryRole` without emitting installation tokens, private keys, Intake Secrets, or report payloads.
 
 ## Demo app
 

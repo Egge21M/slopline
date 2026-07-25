@@ -78,6 +78,58 @@ class FakeGitHub implements GitHubRuntime {
   forRepository(): GitHubGateway { return this.gateway; }
 }
 
+type RecordedGitHubOperation = {
+  repository: RepositoryConfig;
+  operation: "installationToken" | "searchIssues" | "getIssue" | "findByMarker" | "createIssue";
+  detail?: unknown;
+};
+
+class RecordingRepositoryGateway implements GitHubGateway {
+  existing: PublishedIssue | null = null;
+  createTimeoutOnce = false;
+  constructor(readonly repository: RepositoryConfig, private readonly operations: RecordedGitHubOperation[]) {}
+  async installationToken() {
+    this.operations.push({ repository: this.repository, operation: "installationToken" });
+    return `token-${this.repository.installationId}`;
+  }
+  async validateAccess() {}
+  async searchIssues(query: string): Promise<IssueSummary[]> {
+    this.operations.push({ repository: this.repository, operation: "searchIssues", detail: query });
+    return [{ number: 17, title: "Existing crash", state: "open", labels: [], url: "https://example.test/issues/17" }];
+  }
+  async getIssue(number: number): Promise<IssueDetail | null> {
+    this.operations.push({ repository: this.repository, operation: "getIssue", detail: number });
+    return number === 17
+      ? { number, title: "Existing crash", state: "open", labels: [], url: "https://example.test/issues/17", body: "Same failure", comments: [] }
+      : null;
+  }
+  async findByMarker(marker: string): Promise<PublishedIssue | null> {
+    this.operations.push({ repository: this.repository, operation: "findByMarker", detail: marker });
+    return this.existing;
+  }
+  async createIssue(_title: string, body: string, labels: string[]): Promise<PublishedIssue> {
+    this.operations.push({ repository: this.repository, operation: "createIssue", detail: { body, labels } });
+    const published = { number: 41, url: `https://example.test/${this.repository.name}/issues/41` };
+    if (this.createTimeoutOnce) {
+      this.createTimeoutOnce = false; this.existing = published;
+      throw new Error("GitHub create timed out after accepting the issue");
+    }
+    return published;
+  }
+}
+
+class RoutingGitHub implements GitHubRuntime {
+  readonly operations: RecordedGitHubOperation[] = [];
+  private readonly gateways = new Map<string, RecordingRepositoryGateway>();
+  async validateRepository(repository: RepositoryConfig) { return { defaultBranch: repository.branch ?? "main" }; }
+  forRepository(repository: RepositoryConfig): RecordingRepositoryGateway {
+    const key = `${repository.owner}/${repository.name}/${repository.installationId}`;
+    let gateway = this.gateways.get(key);
+    if (!gateway) { gateway = new RecordingRepositoryGateway(repository, this.operations); this.gateways.set(key, gateway); }
+    return gateway;
+  }
+}
+
 class FailingGitHub extends FakeGitHub {
   constructor(private readonly failingName: string, private readonly reason = `cannot validate ${failingName}`) { super(); }
   override async validateRepository(repository: RepositoryConfig, requirements: RepositoryRequirements) {
@@ -555,6 +607,104 @@ test("processes the global Project FIFO without exposing Intake Secrets downstre
   ]);
   expect(db.query("SELECT project_id FROM publications ORDER BY rowid").all()).toEqual([
     { project_id: "first-app" }, { project_id: "second-app" }, { project_id: "first-app" },
+  ]);
+  db.close();
+});
+
+test("confines split-Project issue operations and publication audits to the resolved Issue Repository", async () => {
+  const root = await mkdtemp(join(tmpdir(), "slopline-runtime-repository-roles-")); roots.push(root);
+  const home = join(root, "home"); const splitSource = join(root, "split-source"); const unifiedSource = join(root, "unified-source");
+  await mkdir(home); await mkdir(splitSource); await mkdir(unifiedSource);
+  for (const [source, contents] of [[splitSource, "export const split = true;\n"], [unifiedSource, "export const unified = true;\n"]] as const) {
+    await git(["init", "--initial-branch=main"], source); await writeFile(join(source, "app.ts"), contents); await git(["add", "app.ts"], source);
+    await git(["-c", "user.name=Slopline Test", "-c", "user.email=test@example.com", "commit", "-m", "fixture"], source);
+  }
+  await writeFile(join(home, ".gitconfig"), `[protocol "file"]
+\tallow = always
+[url "file://${splitSource}"]
+\tinsteadOf = https://github.com/example/public-source.git
+[url "file://${unifiedSource}"]
+\tinsteadOf = https://github.com/example/unified.git
+`);
+  const path = join(root, "slopline.yaml"); const firstSecret = "01".repeat(32); const rotatedSecret = "02".repeat(32); const unifiedSecret = "03".repeat(32);
+  await writeFile(path, yaml(`  - id: split-app
+    intakeSecrets: ["${firstSecret}", "${rotatedSecret}"]
+    source:
+      owner: example
+      name: public-source
+      installationId: 11
+      branch: main
+    issues:
+      owner: example
+      name: private-issues
+      installationId: 12
+  - id: unified-app
+    intakeSecrets: ["${unifiedSecret}"]
+    source:
+      owner: example
+      name: unified
+      installationId: 13
+      branch: main
+`).replace("backoffBaseMs: 100", "backoffBaseMs: 1"));
+  const github = new RoutingGitHub();
+  const investigator: Investigator = { investigate: async (input) => {
+    const issues = (input as typeof input & { issueGateway: GitHubGateway }).issueGateway;
+    await issues.searchIssues(input.report.summary); await issues.getIssue(17);
+    const common = { schema: "slopline.investigation.v1" as const, title: "Static triage", summary: "Static summary",
+      analysis: "Static analysis only.", sourceFindings: [{ path: "app.ts", startLine: 1, endLine: 1, observation: "The selected source contains the relevant declaration." }],
+      missingInformation: [], confidence: 0.8 };
+    return input.report.summary === "duplicate"
+      ? { ...common, disposition: "duplicate" as const, duplicateIssueNumber: 17, duplicateRationale: "Same failure." }
+      : { ...common, disposition: "needs-verification" as const };
+  } };
+  const errorLogs: string[] = []; const originalHome = process.env.HOME; const originalError = console.error;
+  process.env.HOME = home; console.error = (...values: unknown[]) => { errorLogs.push(values.map(String).join(" ")); };
+  let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined; let splitReportId = ""; let unifiedReportId = "";
+  try {
+    runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test" });
+    runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret: firstSecret,
+      report: { schema: "slopline.report.v1", summary: "duplicate", description: "Already tracked." } }, "roles-duplicate"));
+    expect(await runtime.processNextReport()).toMatchObject({ status: "suppressed" });
+
+    const splitAccepted = runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret: rotatedSecret,
+      report: { schema: "slopline.report.v1", summary: "split publication", description: "Publish privately." } }, "roles-split"));
+    if (splitAccepted.status !== "accepted") throw new Error("expected split Accepted Report");
+    splitReportId = splitAccepted.reportId;
+    github.forRepository({ owner: "example", name: "private-issues", installationId: 12 }).createTimeoutOnce = true;
+    expect(await runtime.processNextReport()).toMatchObject({ status: "retried", reportId: splitReportId });
+    await Bun.sleep(5);
+    expect(await runtime.processNextReport()).toMatchObject({ status: "issue_created", reportId: splitReportId });
+
+    const unifiedAccepted = runtime.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret: unifiedSecret,
+      report: { schema: "slopline.report.v1", summary: "unified publication", description: "Use the same runtime path." } }, "roles-unified"));
+    if (unifiedAccepted.status !== "accepted") throw new Error("expected Unified Project Accepted Report");
+    unifiedReportId = unifiedAccepted.reportId;
+    expect(await runtime.processNextReport()).toMatchObject({ status: "issue_created", reportId: unifiedReportId });
+  } finally {
+    runtime?.close(); console.error = originalError; if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
+  }
+
+  const byRepository = (name: string) => github.operations.filter((operation) => operation.repository.name === name);
+  expect(byRepository("public-source").map((operation) => operation.operation)).toEqual(["installationToken", "installationToken", "installationToken"]);
+  expect(byRepository("private-issues").map((operation) => operation.operation)).toEqual([
+    "searchIssues", "getIssue", "getIssue",
+    "searchIssues", "getIssue", "findByMarker", "createIssue",
+    "searchIssues", "getIssue", "findByMarker",
+  ]);
+  expect(byRepository("unified").map((operation) => operation.operation)).toEqual([
+    "installationToken", "searchIssues", "getIssue", "findByMarker", "createIssue",
+  ]);
+  const splitCreation = byRepository("private-issues").find((operation) => operation.operation === "createIssue")?.detail as { body: string; labels: string[] };
+  expect(splitCreation.labels).toEqual(["needs-verification"]);
+  expect(splitCreation.body).toContain(`/example/public-source/blob/${await git(["rev-parse", "HEAD"], splitSource)}/app.ts#L1`);
+  expect(github.operations.some((operation) => operation.repository.name === "public-source" && operation.operation !== "installationToken")).toBeFalse();
+  expect(errorLogs.map((line) => JSON.parse(line)).find((record) => record.event === "triage.retry_scheduled")).toMatchObject({
+    projectId: "split-app", repositoryRole: "issue", issueRepository: "example/private-issues",
+  });
+  const db = new Database(join(root, "data/slopline.sqlite"), { readonly: true, strict: true });
+  expect(db.query(`SELECT report_id,project_id,issue_owner,issue_name,successful_attempt FROM publications ORDER BY rowid`).all()).toEqual([
+    { report_id: splitReportId, project_id: "split-app", issue_owner: "example", issue_name: "private-issues", successful_attempt: 2 },
+    { report_id: unifiedReportId, project_id: "unified-app", issue_owner: "example", issue_name: "unified", successful_attempt: 1 },
   ]);
   db.close();
 });
