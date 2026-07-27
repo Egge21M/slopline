@@ -41,11 +41,14 @@ This file retains a compact operational summary. Where it differs from an ADR or
 - Hidden Report-ID markers reconcile ambiguity after GitHub issue creation.
 - Published Source Finding links are pinned to the investigated Source Repository commit, and every issue states that Slopline did not build, execute, test, or reproduce the application.
 - Only confirmed Semantic Duplicates and spam are suppressed; uncertain genuine reports use `needs-verification`.
+- Optional Buzz Notifications are attempted once after fresh or reconciled Issue publication is durable. They are bounded and best-effort, with no queue, persistence, replay, or retry; failure never changes the Accepted Report's terminal state.
 
 ## Configuration and dependencies
 
 - One strict sensitive YAML file at `SLOPLINE_CONFIG_PATH` contains all configuration and credential material.
 - Pi provider, model, reasoning, timeout, and credentials are global rather than Project-specific.
+- Buzz Community, Notification Identity, default Notification Channel, and timeout are optional and process-wide. A Project may override only the Channel, and the Buzz private key is always explicit rather than inherited from the Inbox Identity.
+- `buzz-client` is pinned exactly because its API is pre-1.0; the root `nostr-tools` dependency is aligned with its supported release.
 - There are no shell, preparation-command, dependency-restoration, build, runtime-reproduction, or artifact-retention settings.
 - Runtime system dependencies are Linux, Bun, Node.js for the pinned Pi release, Git, and CA certificates. Bash and ripgrep are not runtime dependencies.
 
@@ -55,6 +58,7 @@ This file retains a compact operational summary. Where it differs from an ADR or
 - Project-specific Pi providers or scheduling
 - Strong client authentication or reporter authorization
 - Reporter-selected repositories or revisions
+- Durable Buzz Notification delivery
 - Project code execution, dependency installation, deployment access, or code modification
 - Arbitrary shell, writable source access, or retained Investigation artifacts
 - A report dashboard, manual retry interface, or reporter status replies

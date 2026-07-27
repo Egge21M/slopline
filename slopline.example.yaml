@@ -5,6 +5,13 @@ inbox:
   privateKey: "0000000000000000000000000000000000000000000000000000000000000000"
   relays:
     - wss://relay.example
+# Delete this entire optional block to disable Buzz Notifications. If present,
+# all four fields are required. The private key is never inherited from inbox.
+buzz:
+  communityUrl: wss://buzz.example
+  privateKey: "3333333333333333333333333333333333333333333333333333333333333333"
+  channelId: engineering
+  timeoutMs: 30000
 github:
   appId: 1
   privateKey: |-
@@ -37,6 +44,8 @@ logging:
   level: info
 projects:
   - id: example-app
+    # Optional; overrides only buzz.channelId for this Project.
+    buzzChannelId: app-team
     intakeSecrets:
       - "1111111111111111111111111111111111111111111111111111111111111111"
     source:

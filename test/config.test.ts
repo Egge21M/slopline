@@ -105,6 +105,29 @@ test("loads a complete multi-Project catalog from sensitive YAML", async () => {
   }
 });
 
+test("loads an optional process-wide Buzz configuration with per-Project Channel selection", async () => {
+  const privateKey = "ab".repeat(32);
+  const configured = validConfigYaml
+    .replace("github:\n", `buzz:\n  communityUrl: wss://buzz.example\n  privateKey: ${privateKey}\n  channelId: engineering\n  timeoutMs: 30000\ngithub:\n`)
+    .replace("  - id: public-app\n", "  - id: public-app\n    buzzChannelId: app-team\n");
+
+  const config = await loadYaml(configured);
+
+  expect(config.buzz).toEqual({ communityUrl: "wss://buzz.example", privateKey, channelId: "engineering", timeoutMs: 30_000 });
+  expect(config.buzz?.privateKey).toBe(config.inbox.privateKey);
+  expect(config.projects[0]?.buzzChannelId).toBe("app-team");
+  expect(config.projects[1]?.buzzChannelId).toBeUndefined();
+});
+
+test("rejects incomplete or malformed Buzz configuration and Project overrides without Buzz", async () => {
+  const complete = validConfigYaml.replace("github:\n", `buzz:\n  communityUrl: wss://buzz.example\n  privateKey: ${"cd".repeat(32)}\n  channelId: engineering\n  timeoutMs: 30000\ngithub:\n`);
+  await expect(loadYaml(complete.replace("  timeoutMs: 30000\n", ""))).rejects.toThrow("Configuration does not match slopline.config.v1");
+  await expect(loadYaml(complete.replace("wss://buzz.example", "https://buzz.example"))).rejects.toThrow("Configuration does not match slopline.config.v1");
+  await expect(loadYaml(complete.replace("  channelId: engineering", '  channelId: "   "'))).rejects.toThrow("Configuration does not match slopline.config.v1");
+  await expect(loadYaml(validConfigYaml.replace("  - id: public-app\n", "  - id: public-app\n    buzzChannelId: app-team\n")))
+    .rejects.toThrow("Project Buzz Notification Channel requires process-wide Buzz configuration");
+});
+
 test("rejects duplicate Project IDs", async () => {
   const duplicate = validConfigYaml.replace("  - id: unified-app", "  - id: public-app");
   await expect(loadYaml(duplicate)).rejects.toThrow("Duplicate Project id public-app");

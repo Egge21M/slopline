@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfigFile, type RepositoryConfig } from "../src/app/config.ts";
 import { createRuntime } from "../src/app/runtime.ts";
+import type { BuzzNotification, BuzzNotifier } from "../src/buzz/notifier.ts";
 import type {
   GitHubGateway, GitHubRuntime, IssueDetail, IssueSummary, PublishedIssue, RepositoryRequirements,
 } from "../src/github/github-gateway.ts";
@@ -139,6 +140,13 @@ class FailingGitHub extends FakeGitHub {
   }
 }
 
+class RecordingBuzzNotifier implements BuzzNotifier {
+  notifications: BuzzNotification[] = [];
+  closeCalls = 0;
+  async notify(notification: BuzzNotification): Promise<void> { this.notifications.push(notification); }
+  close(): void { this.closeCalls += 1; }
+}
+
 const fakePi: Investigator = { investigate: async () => { throw new Error("not called during startup"); } };
 
 function verifiedMessage(content: unknown, outerId: string, innerId = `${outerId}-inner`, sender = "a".repeat(64)) {
@@ -268,13 +276,15 @@ test("suppresses only valid Semantic Duplicates and spam and reconciles a create
   await writeFile(join(home, ".gitconfig"), `[protocol "file"]\n\tallow = always\n[url "file://${source}"]\n\tinsteadOf = https://github.com/example/source.git\n`);
   const path = join(root, "slopline.yaml"); const intakeSecret = "01".repeat(32);
   await writeFile(path, yaml(`  - id: static-app
+    buzzChannelId: app-team
     intakeSecrets: ["${intakeSecret}"]
     source:
       owner: example
       name: source
       installationId: 11
       branch: main
-`).replace("maxAttempts: 3", "maxAttempts: 2").replace("backoffBaseMs: 100", "backoffBaseMs: 1"));
+`).replace("github:\n", `buzz:\n  communityUrl: wss://buzz.example\n  privateKey: ${"cd".repeat(32)}\n  channelId: engineering\n  timeoutMs: 30000\ngithub:\n`)
+    .replace("maxAttempts: 3", "maxAttempts: 2").replace("backoffBaseMs: 100", "backoffBaseMs: 1"));
   const worktreePaths: string[] = [];
   const investigator: Investigator = { investigate: async ({ report, workspace }) => {
     worktreePaths.push(workspace.path);
@@ -284,14 +294,17 @@ test("suppresses only valid Semantic Duplicates and spam and reconciles a create
       return { ...common, disposition: "duplicate", duplicateIssueNumber: report.summary === "duplicate" ? 17 : 999,
         duplicateRationale: "The existing issue describes the same failure." };
     }
+    if (report.summary === "reconcile") return { ...common, disposition: "create",
+      sourceFindings: [{ path: "app.ts", startLine: 1, endLine: 1, observation: "The inspected declaration is relevant." }] };
     return { ...common, disposition: report.summary === "spam" ? "spam" : "needs-verification" };
   } };
   const github = new FakeGitHub(); github.gateway.issue = { number: 17, title: "Existing failure", state: "open", labels: [],
     url: "https://example.test/issues/17", body: "Same failure", comments: [] };
+  const buzz = new RecordingBuzzNotifier();
   const originalHome = process.env.HOME; const originalError = console.error; process.env.HOME = home; console.error = () => {};
   let runtime: Awaited<ReturnType<typeof createRuntime>> | undefined; let reconciledReportId = "";
   try {
-    runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test" });
+    runtime = await createRuntime(await loadConfigFile(path), { github, investigator, piVersion: "test", buzz });
     const accept = (summary: string, id: string) => runtime!.acceptVerifiedMessage(verifiedMessage({ schema: "slopline.submission.v1", intakeSecret,
       report: { schema: "slopline.report.v1", summary, description: "Disposition behavior." } }, id));
     accept("duplicate", "disposition-duplicate");
@@ -311,6 +324,11 @@ test("suppresses only valid Semantic Duplicates and spam and reconciles a create
     accept("unknown duplicate", "disposition-unknown-duplicate");
     await expect(runtime.processNextReport()).resolves.toMatchObject({ status: "failed" });
     expect(github.gateway.createdBodies).toHaveLength(1);
+    expect(buzz.notifications).toEqual([expect.objectContaining({
+      projectId: "static-app", reportId: reconciledReportId, issueRepository: "example/source",
+      issueNumber: 1, issueUrl: "https://example.test/issues/1", title: "Static triage", channelId: "app-team",
+    })]);
+    runtime.close(); runtime.close();
   } finally {
     runtime?.close(); console.error = originalError; if (originalHome === undefined) delete process.env.HOME; else process.env.HOME = originalHome;
   }
@@ -322,6 +340,7 @@ test("suppresses only valid Semantic Duplicates and spam and reconciles a create
     { outcome: "duplicate" }, { outcome: "spam" }, { outcome: "issue_created" }, { outcome: "failed" },
   ]));
   db.close();
+  expect(buzz.closeCalls).toBe(1);
 });
 
 test("routes rotating Intake Secrets into one sanitized global FIFO", async () => {
