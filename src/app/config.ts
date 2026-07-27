@@ -21,12 +21,19 @@ const SourceRepositorySchema = Type.Object({
   branch: Type.Optional(Type.String({ minLength: 1, pattern: "^\\S(?:.*\\S)?$" })),
 }, strict);
 const IssueRepositorySchema = Type.Object(RepositoryFields, strict);
+const BuzzSchema = Type.Object({
+  communityUrl: Type.String({ pattern: "^wss?://" }),
+  privateKey: Type.String({ pattern: "^[0-9a-f]{64}$" }),
+  channelId: NonBlank,
+  timeoutMs: PositiveInteger,
+}, strict);
 const ConfigFileSchema = Type.Object({
   schema: Type.Literal("slopline.config.v1"),
   inbox: Type.Object({
     privateKey: Type.String({ pattern: "^[0-9a-f]{64}$" }),
     relays: Type.Array(Type.String({ pattern: "^wss?://" }), { minItems: 1, maxItems: 3 }),
   }, strict),
+  buzz: Type.Optional(BuzzSchema),
   github: Type.Object({ appId: PositiveInteger, privateKey: NonBlank }, strict),
   pi: Type.Object({
     provider: NonBlank, model: NonBlank, reasoning: NonBlank,
@@ -42,6 +49,7 @@ const ConfigFileSchema = Type.Object({
   logging: Type.Object({ level: Type.Union([Type.Literal("debug"), Type.Literal("info"), Type.Literal("warn"), Type.Literal("error")]) }, strict),
   projects: Type.Array(Type.Object({
     id: ProjectId,
+    buzzChannelId: Type.Optional(NonBlank),
     intakeSecrets: Type.Array(IntakeSecret, { minItems: 1 }),
     source: SourceRepositorySchema,
     issues: Type.Optional(IssueRepositorySchema),
@@ -79,10 +87,21 @@ export async function loadConfigFile(path: string): Promise<SloplineConfig> {
     if (!["ws:", "wss:"].includes(url.protocol) || !url.hostname) throw new SloplineError(`Invalid Inbox relay URL ${relay}`, "configuration");
   }
   if (new Set(parsed.inbox.relays).size !== parsed.inbox.relays.length) throw new SloplineError("Inbox relay URLs must be unique", "configuration");
+  if (parsed.buzz) {
+    let url: URL;
+    try { url = new URL(parsed.buzz.communityUrl); }
+    catch { throw new SloplineError(`Invalid Buzz Community URL ${parsed.buzz.communityUrl}`, "configuration"); }
+    if (!["ws:", "wss:"].includes(url.protocol) || !url.hostname) {
+      throw new SloplineError(`Invalid Buzz Community URL ${parsed.buzz.communityUrl}`, "configuration");
+    }
+  }
   const projectIds = new Set<string>();
   const intakeSecrets = new Set<string>();
   const repositoryOwners = new Map<string, string>();
   for (const project of parsed.projects) {
+    if (project.buzzChannelId && !parsed.buzz) {
+      throw new SloplineError("Project Buzz Notification Channel requires process-wide Buzz configuration", "configuration");
+    }
     if (projectIds.has(project.id)) throw new SloplineError(`Duplicate Project id ${project.id}`, "configuration");
     projectIds.add(project.id);
     for (const secret of project.intakeSecrets) {

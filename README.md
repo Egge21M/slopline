@@ -11,6 +11,7 @@ Slopline is a self-hosted, AI-assisted bug-triage worker. One process can boot a
 5. Pi performs best-effort static analysis, searches for Semantic Duplicates, and submits a structured recommendation.
 6. Slopline validates the result and either creates an issue, creates a `needs-verification` issue, or records a confirmed duplicate or spam report without publication.
 7. SQLite records every attempt and outcome so crashes and retries do not create duplicate issues.
+8. If configured, Slopline makes one bounded, best-effort Buzz Notification attempt after recording a created or reconciled Issue.
 
 One Slopline deployment uses one Inbox Identity, one global queue, and one GitHub App identity. Repository access remains installation-local, and every configured repository is validated before relay intake starts.
 
@@ -44,6 +45,7 @@ Slopline's Bun worker owns deterministic mechanics:
 - GitHub writes use a repository-scoped GitHub App and remain exclusively in the Slopline worker.
 - Transient failures retry with backoff; terminal failures and attempt history remain in SQLite.
 - Hidden publication markers reconcile crashes after GitHub creates an issue but before Slopline records it.
+- Optional Buzz Notifications announce new Issues without copying report or Investigation body content; delivery failures never change report state.
 - Disposable worktrees are removed after every attempt. Slopline does not retain Investigation filesystem artifacts.
 
 ## Issue output
@@ -72,7 +74,7 @@ The initial version will not:
 - Provide a user-facing reporting interface
 - Provide a report inspection/retry CLI or web dashboard
 
-The MVP operates through automatic retries and structured JSON logs. Worker startup validates configuration and GitHub access, initializes the database, and publishes the configured relay list before accepting reports.
+The MVP operates through automatic retries and structured JSON logs. Worker startup validates configuration and GitHub access, initializes the database, and publishes the configured relay list before accepting reports. Buzz is connected lazily only when an Issue needs a notification.
 
 ## Project status
 
@@ -92,6 +94,7 @@ The approved multi-Project implementation is developed on `feat/multi-project-st
 - SQLite through `bun:sqlite`
 - Pi through `@earendil-works/pi-coding-agent`
 - Nostr through `nostr-tools`
+- Buzz through `buzz-client`
 - GitHub App authentication through Octokit
 - TypeBox schemas
 
@@ -109,13 +112,13 @@ cp slopline.example.yaml /secure/location/slopline.yaml
 chmod 600 /secure/location/slopline.yaml
 ```
 
-Replace every placeholder. The populated YAML contains the Inbox private key, GitHub App private key, Pi credentials, and all Intake Secrets, so treat the entire file as a secret. `SLOPLINE_CONFIG_PATH` is the only runtime configuration entry point:
+Replace every placeholder. The populated YAML contains the Inbox private key, optional independent Buzz Notification private key, GitHub App private key, Pi credentials, and all Intake Secrets, so treat the entire file as a secret. `SLOPLINE_CONFIG_PATH` is the only runtime configuration entry point:
 
 ```bash
 SLOPLINE_CONFIG_PATH=/secure/location/slopline.yaml bun run start
 ```
 
-Startup strictly validates the whole YAML, opens SQLite, validates every Project's Source and resolved Issue Repository, required GitHub App permissions, and Source branch, and only then publishes the relay list. An omitted Source branch resolves from GitHub's default branch once per startup. Repository mirrors remain lazy. If any Project fails, the process closes opened resources and exits without accepting reports. Reuse the same Inbox private key across restarts so Slopline keeps the same public identity.
+Startup strictly validates the whole YAML, opens SQLite, validates every Project's Source and resolved Issue Repository, required GitHub App permissions, and Source branch, and only then publishes the relay list. An omitted Source branch resolves from GitHub's default branch once per startup. Repository mirrors and the optional Buzz connection remain lazy. Buzz connectivity, NIP-42 authentication, Channel lookup, and authorization are runtime concerns and cannot prevent startup. If any Project fails, the process closes opened resources and exits without accepting reports. Reuse the same Inbox private key across restarts so Slopline keeps the same public identity.
 
 During Investigation, Slopline clones and refreshes only the Project's Source Repository. Issue search, issue detail retrieval, Semantic Duplicate validation, publication-marker reconciliation, label management, and issue creation are all bound to the resolved Issue Repository and its installation ID. Source Finding links still point to the exact commit in the Source Repository. For a Unified Project, the omitted `issues` entry resolves to `source` and follows this same processing path.
 
@@ -147,7 +150,9 @@ Every Project requires a lowercase `id`, one or more 64-character lowercase hexa
 
 The single GitHub App must have metadata access everywhere, contents read on every Source Repository, and issues write on every resolved Issue Repository. Each repository carries its own installation ID. Pi settings and embedded provider credentials, queue behavior, rate limits, storage, logging, Inbox key, and relay list are process-wide.
 
-Publication audit records retain the Project ID, resolved Issue Repository owner/name, successful attempt number, issue number and URL, hidden Report-ID marker, and publication time. Structured logs correlate repository operations by Project, Report, attempt, and `repositoryRole` without emitting installation tokens, private keys, Intake Secrets, or report payloads.
+The optional strict `buzz` block enables Buzz Notifications and requires a Buzz Community URL, explicit 64-character lowercase hexadecimal private key, default Notification Channel ID, and whole-attempt timeout. Its Notification Identity is independent from the Inbox Identity, although an operator may explicitly place the same key in both fields. A Project may set `buzzChannelId` to override only the default Channel; such an override is invalid without the process-wide `buzz` block. Slopline connects lazily, caches a successful client and Channels, and makes one awaited attempt after each fresh or marker-reconciled Issue publication. There is no queue, persistence, replay, or retry. A failure or timeout emits `buzz.notification_failed`, discards the session, and leaves the report successful; a send emits `buzz.notification_sent` with the returned Message ID.
+
+Publication audit records retain the Project ID, resolved Issue Repository owner/name, successful attempt number, issue number and URL, hidden Report-ID marker, and publication time. Buzz delivery has no persistent record beyond structured success or failure logs. Structured logs correlate repository operations by Project, Report, attempt, and `repositoryRole` without emitting installation tokens, private keys, Intake Secrets, report payloads, or Buzz Notification content.
 
 ## Demo app
 

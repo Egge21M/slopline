@@ -1,4 +1,5 @@
 import type { SloplineConfig } from "../app/config.ts";
+import type { BuzzNotification, BuzzNotifier } from "../buzz/notifier.ts";
 import { renderIssue } from "../github/github-gateway.ts";
 import type { Investigator } from "../investigation/pi-investigator.ts";
 import { validateInvestigationAgainstSource } from "../investigation/result-schema.ts";
@@ -12,9 +13,13 @@ import type { ReportStore } from "../storage/report-store.ts";
 export type ProcessOutcome = { status: "idle" } | { status: "issue_created" | "suppressed" | "retried" | "failed"; reportId: string };
 
 export class TriagePipeline {
+  private readonly buzzChannelByProject: ReadonlyMap<string, string>;
   constructor(private readonly store: ReportStore, private readonly repositories: ProjectRepositoryCatalog, private readonly investigator: Investigator,
     private readonly config: SloplineConfig, private readonly backoff: BackoffPolicy,
-    private readonly clock: Clock, private readonly logger: Logger, private readonly piVersion: string) {}
+    private readonly clock: Clock, private readonly logger: Logger, private readonly piVersion: string,
+    private readonly buzz?: BuzzNotifier) {
+    this.buzzChannelByProject = new Map(config.projects.flatMap((project) => project.buzzChannelId ? [[project.id, project.buzzChannelId]] : []));
+  }
 
   async processNext(): Promise<ProcessOutcome> {
     const report = this.store.claim(this.config.queue.leaseMs);
@@ -41,7 +46,7 @@ export class TriagePipeline {
         provider: this.config.pi.provider, model: this.config.pi.model, piVersion: this.piVersion };
       this.store.recordAttemptContext(attempt);
       activeRepositoryContext = sourceContext;
-      const outcome: ProcessOutcome = await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
+      const outcome: ProcessOutcome | { status: "publication_recorded"; notification: BuzzNotification; reconciled: boolean } = await project.workspace.withPreparedWorkspace(report.id, report.attempt, (commit) => {
         selectedCommit = commit; this.store.recordAttemptCommit(report.id, report.attempt, commit);
       }, async (workspace) => {
       this.logger.log("debug", "triage.workspace_prepared", correlated());
@@ -83,12 +88,37 @@ export class TriagePipeline {
       activeRepositoryContext = undefined;
       this.store.completePublication(report, project.issues, published.number, published.url, rendered.marker, result);
       this.logger.log("debug", "triage.publication_recorded", correlated({ ...issueContext, issueNumber: published.number }));
-      this.finished("issue_created", correlated(), started, { issueNumber: published.number, reconciled: Boolean(existing) });
       activeRepositoryContext = sourceContext;
-      return { status: "issue_created", reportId: report.id };
+      return { status: "publication_recorded", reconciled: Boolean(existing), notification: {
+        projectId: report.projectId,
+        reportId: report.id,
+        issueRepository: resolvedIssueRepository,
+        issueNumber: published.number,
+        issueUrl: published.url,
+        title: rendered.title,
+        channelId: this.buzzChannelByProject.get(report.projectId),
+      } };
       });
       activeRepositoryContext = undefined;
-      return outcome;
+      if (outcome.status !== "publication_recorded") return outcome;
+      clearInterval(heartbeat);
+      if (this.buzz) {
+        try { await this.buzz.notify(outcome.notification); }
+        catch (error) {
+          this.logger.log("warn", "buzz.notification_failed", {
+            projectId: outcome.notification.projectId,
+            reportId: outcome.notification.reportId,
+            issueRepository: outcome.notification.issueRepository,
+            issueNumber: outcome.notification.issueNumber,
+            issueUrl: outcome.notification.issueUrl,
+            channelId: outcome.notification.channelId ?? this.config.buzz?.channelId,
+            failurePhase: "publish",
+            error: asError(error),
+          });
+        }
+      }
+      this.finished("issue_created", correlated(), started, { issueNumber: outcome.notification.issueNumber, reconciled: outcome.reconciled });
+      return { status: "issue_created", reportId: report.id };
     } catch (value) {
       const error = asError(value); const retry = isRetryable(value) && report.attempt < this.config.queue.maxAttempts;
       const retryAt = retry ? new Date(this.clock.now().getTime() + this.backoff.delayMs(report.attempt)) : null;

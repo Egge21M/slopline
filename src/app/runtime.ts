@@ -1,6 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { loadConfig, type SloplineConfig } from "./config.ts";
+import { BuzzNotificationService, type BuzzNotifier } from "../buzz/notifier.ts";
 import { GitHubAppRuntime, type GitHubRuntime } from "../github/github-gateway.ts";
 import { ReportInbox } from "../inbox/report-inbox.ts";
 import { PiInvestigator, type Investigator } from "../investigation/pi-investigator.ts";
@@ -18,13 +19,14 @@ export interface ResolvedProject {
   source: SloplineConfig["projects"][number]["source"] & { branch: string };
   issues: SloplineConfig["projects"][number]["source"];
 }
-export interface RuntimeDependencies { github?: GitHubRuntime; investigator?: Investigator; piVersion?: string }
+export interface RuntimeDependencies { github?: GitHubRuntime; investigator?: Investigator; piVersion?: string; buzz?: BuzzNotifier }
 
 export async function createRuntime(providedConfig?: SloplineConfig, dependencies: RuntimeDependencies = {}) {
   const config = providedConfig ?? await loadConfig();
   const logger = new Logger(config.logLevel); const identity = identityFromSecret(config.nostrSecret);
   const store = new ReportStore(config.databasePath, systemClock);
   const githubRuntime = dependencies.github ?? new GitHubAppRuntime(config.github);
+  const buzz = config.buzz ? dependencies.buzz ?? new BuzzNotificationService(config.buzz, logger) : undefined;
   let nostr: NostrTransport | undefined;
   try {
     const projects: ResolvedProject[] = [];
@@ -53,7 +55,7 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
     const investigator = dependencies.investigator ?? new PiInvestigator(config, logger);
     const piVersion = dependencies.piVersion ?? JSON.parse(await readFile(new URL("../../node_modules/@earendil-works/pi-coding-agent/package.json", import.meta.url), "utf8")).version;
     const pipeline = new TriagePipeline(store, repositories, investigator, config,
-      new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, piVersion);
+      new ExponentialBackoff(config.queue.backoffBaseMs, config.queue.backoffMaxMs), systemClock, logger, piVersion, buzz);
     let processingTail = Promise.resolve();
     const processNextReport = async () => {
       const predecessor = processingTail; let release!: () => void;
@@ -69,9 +71,9 @@ export async function createRuntime(providedConfig?: SloplineConfig, dependencie
       processNextReport,
       publishRelayList: (signal: AbortSignal) => nostr!.publishRelayList(signal),
       runIntake: (signal: AbortSignal) => nostr!.run(signal),
-      close: () => { if (closed) return; closed = true; nostr?.close(); store.close(); },
+      close: () => { if (closed) return; closed = true; nostr?.close(); buzz?.close(); store.close(); },
     };
-  } catch (error) { nostr?.close(); store.close(); throw error; }
+  } catch (error) { nostr?.close(); buzz?.close(); store.close(); throw error; }
 }
 
 export async function runWorker(providedConfig?: SloplineConfig): Promise<void> {

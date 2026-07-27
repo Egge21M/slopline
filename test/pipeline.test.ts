@@ -3,6 +3,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import type { SloplineConfig } from "../src/app/config.ts";
+import { BuzzNotificationService, type BuzzClientConnector } from "../src/buzz/notifier.ts";
 import type { GitHubGateway, IssueDetail, IssueSummary, PublishedIssue } from "../src/github/github-gateway.ts";
 import type { Investigator } from "../src/investigation/pi-investigator.ts";
 import type { InvestigationResult } from "../src/investigation/result-schema.ts";
@@ -70,7 +71,15 @@ test("pipeline creates one needs-verification issue and records the publication"
   const result: InvestigationResult = { schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app", summary: "Potential null access.",
     analysis: "The code path is plausible but static inspection cannot establish the runtime behavior.", sourceFindings: [], missingInformation: ["Exact input"], confidence: 0.6 };
   const investigator: Investigator = { investigate: async () => result }; const workspace = new FakeWorkspace(); const github = new FakeGitHub(); const logger = new CapturingLogger("debug");
-  const pipeline = new TriagePipeline(store, projectRepositories(workspace, github), investigator, config, { delayMs: () => 10 }, clock, logger, "test");
+  let sentContent = "";
+  const connector: BuzzClientConnector = async () => ({
+    community: { channels: { get: async () => ({ messages: { send: async (content) => {
+      expect(workspace.disposed).toBeTrue(); sentContent = content; return { id: "buzz-message" };
+    } } }) } }, close() {},
+  });
+  const buzz = new BuzzNotificationService({ communityUrl: "wss://buzz.example", privateKey: "ab".repeat(32),
+    channelId: "engineering", timeoutMs: 1_000 }, logger, connector);
+  const pipeline = new TriagePipeline(store, projectRepositories(workspace, github), investigator, config, { delayMs: () => 10 }, clock, logger, "test", buzz);
   expect((await pipeline.processNext()).status).toBe("issue_created"); expect(workspace.disposed).toBeTrue(); expect(github.created?.labels).toEqual(["needs-verification"]);
   expect(github.created?.body).toContain("<!-- slopline-report:"); expect(store.publication(accepted.reportId)?.issueNumber).toBe(42);
   expect(logger.records.map((record) => record.event)).toEqual(expect.arrayContaining(["triage.workspace_prepared", "triage.investigation_completed",
@@ -79,7 +88,48 @@ test("pipeline creates one needs-verification issue and records the publication"
   expect(logger.records.find((record) => record.event === "triage.issue_published")?.fields).toMatchObject({
     projectId: "project", repositoryRole: "issue", issueRepository: "owner/repo",
   });
+  expect(sentContent).toBe("New Issue · project · owner/repo#42\nSave can terminate the app\nhttps://example/issues/42");
+  expect(sentContent).not.toContain(payload.description);
+  expect(sentContent).not.toContain(result.analysis);
   const row = store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId) as { state: string }; expect(row.state).toBe("issue_created"); store.close();
+});
+
+test("every Buzz failure phase preserves the already-terminal Accepted Report", async () => {
+  for (const failurePhase of ["connect", "channel_lookup", "publish", "timeout"] as const) {
+    const dir = await mkdtemp(join(tmpdir(), `slopline-pipeline-buzz-${failurePhase}-`)); dirs.push(dir);
+    const now = new Date("2026-01-01T00:00:00Z"); const clock = { now: () => now };
+    const store = new ReportStore(join(dir, "db.sqlite"), clock);
+    store.bindProjects([{ id: "project", source: { owner: "owner", name: "repo" }, issues: { owner: "owner", name: "repo" } }]);
+    const accepted = store.accept({ projectId: "project", report: { schema: "slopline.report.v1", summary: "Save crashes", description: "It exits." },
+      outerId: `outer-${failurePhase}`, innerId: `inner-${failurePhase}`, senderPublicKey: "a".repeat(64), senderCreatedAt: 1 });
+    if (accepted.status !== "accepted") throw new Error("expected Accepted Report");
+    const investigator: Investigator = { investigate: async () => ({
+      schema: "slopline.investigation.v1", disposition: "needs-verification", title: "Save can terminate the app",
+      summary: "Potential failure.", analysis: "Developer verification is needed.", sourceFindings: [], missingInformation: [], confidence: 0.5,
+    }) };
+    const connector: BuzzClientConnector = async () => {
+      if (failurePhase === "connect") throw new Error("connect failed");
+      return { community: { channels: { get: async () => {
+        if (failurePhase === "channel_lookup") throw new Error("lookup failed");
+        return { messages: { send: async () => {
+          if (failurePhase === "publish") throw new Error("publish failed");
+          return await new Promise<{ id: string }>(() => {});
+        } } };
+      } } }, close() {} };
+    };
+    const logger = new CapturingLogger("debug");
+    const buzz = new BuzzNotificationService({ communityUrl: "wss://buzz.example", privateKey: "ab".repeat(32),
+      channelId: "engineering", timeoutMs: 5 }, logger, connector);
+    const pipeline = new TriagePipeline(store, projectRepositories(new FakeWorkspace(), new FakeGitHub()), investigator, config,
+      { delayMs: () => 10 }, clock, logger, "test", buzz);
+
+    await expect(pipeline.processNext()).resolves.toEqual({ status: "issue_created", reportId: accepted.reportId });
+    expect(store.db.query("SELECT state FROM reports WHERE id=?").get(accepted.reportId)).toEqual({ state: "issue_created" });
+    expect(logger.records.find(({ event }) => event === "buzz.notification_failed")).toMatchObject({
+      level: "warn", fields: { projectId: "project", reportId: accepted.reportId, failurePhase },
+    });
+    store.close();
+  }
 });
 
 test("pipeline retries a transient investigator failure", async () => {
